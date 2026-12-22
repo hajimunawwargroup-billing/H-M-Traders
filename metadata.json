@@ -1,0 +1,6 @@
+{
+  "name": "H.M TRADERS — Inventory & Billing",
+  "description": "Fast, minimal inventory, billing, and accounts management web app for H.M TRADERS (Deals in Asli Shahbaz Industry).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

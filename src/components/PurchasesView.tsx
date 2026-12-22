@@ -1,0 +1,466 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowLeft, PackagePlus, Plus, Trash2 } from 'lucide-react';
+import type { Party, Product, Purchase } from '../types/models';
+import type { CreatePurchaseInput, LineItemDraft } from '../store/stateActions';
+import {
+  calculateDocumentTotals,
+  calculateLineAmount,
+  createId,
+  formatCurrency,
+  formatDisplayDate,
+  getNextNumber,
+  getTodayIso,
+} from '../utils/calculations';
+import { ProductCombobox } from './ProductCombobox';
+import { UrduText } from './UrduText';
+import { getRecommendedRestockQty } from '../utils/lowStockAlerts';
+
+interface PurchasesViewProps {
+  showForm: boolean;
+  formSessionKey?: number;
+  initialSupplierId?: string | null;
+  prefillProducts: Product[];
+  purchases: Purchase[];
+  suppliers: Party[];
+  products: Product[];
+  onToggleForm: (open: boolean) => void;
+  onCreatePurchase: (input: CreatePurchaseInput) => void;
+  onDeletePurchase: (purchase: Purchase) => void;
+}
+
+function createPurchaseRow(product?: Product | null): LineItemDraft & { id: string } {
+  return {
+    id: createId('prow'),
+    productId: product?.id ?? '',
+    productName: product?.name ?? '',
+    urduName: product?.urduName ?? '',
+    unit: product?.unit ?? 'Pcs',
+    quantity: product ? getRecommendedRestockQty(product) : 1,
+    rate: product ? product.rate : 0,
+    taxPercent: 0,
+    discount: 0,
+  };
+}
+
+function buildInitialRows(prefillProducts: Product[]): (LineItemDraft & { id: string })[] {
+  if (prefillProducts.length === 0) return [createPurchaseRow()];
+  return prefillProducts.map((product) => createPurchaseRow(product));
+}
+
+export function PurchasesView({
+  showForm,
+  formSessionKey = 0,
+  initialSupplierId = null,
+  prefillProducts,
+  purchases,
+  suppliers,
+  products,
+  onToggleForm,
+  onCreatePurchase,
+  onDeletePurchase,
+}: PurchasesViewProps) {
+  const nextBillNo = getNextNumber('PUR-', purchases.map((p) => p.billNo), 2001);
+  const [billNo, setBillNo] = useState(nextBillNo);
+  const [supplierId, setSupplierId] = useState(
+    () =>
+      (initialSupplierId && suppliers.some((s) => s.id === initialSupplierId)
+        ? initialSupplierId
+        : suppliers[0]?.id) ?? '',
+  );
+  const [supplierRefNo, setSupplierRefNo] = useState('');
+  const [date, setDate] = useState(getTodayIso());
+  const [rows, setRows] = useState<(LineItemDraft & { id: string })[]>(() =>
+    buildInitialRows(prefillProducts),
+  );
+  const [notes, setNotes] = useState('');
+  const [error, setError] = useState('');
+
+  const qtyRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const latestNextBillNoRef = useRef(nextBillNo);
+  const latestSuppliersRef = useRef(suppliers);
+  latestNextBillNoRef.current = nextBillNo;
+  latestSuppliersRef.current = suppliers;
+
+  useEffect(() => {
+    if (!showForm) return;
+    const currentSuppliers = latestSuppliersRef.current;
+    const resolvedSupplierId =
+      initialSupplierId && currentSuppliers.some((s) => s.id === initialSupplierId)
+        ? initialSupplierId
+        : currentSuppliers[0]?.id ?? '';
+    setBillNo(latestNextBillNoRef.current);
+    setSupplierId(resolvedSupplierId);
+    setSupplierRefNo('');
+    setDate(getTodayIso());
+    setRows(buildInitialRows(prefillProducts));
+    setNotes('');
+    setError('');
+  }, [showForm, formSessionKey, initialSupplierId, prefillProducts]);
+
+  const totals = useMemo(() => calculateDocumentTotals(rows), [rows]);
+
+  const updateRow = (rowId: string, patch: Partial<LineItemDraft>) => {
+    setRows((prev) => prev.map((r) => (r.id === rowId ? { ...r, ...patch } : r)));
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!supplierId) {
+      setError('Please select a supplier.');
+      return;
+    }
+    const validRows = rows.filter((r) => r.productName.trim() !== '' && r.quantity > 0);
+    if (validRows.length === 0) {
+      setError('Add at least one item with quantity greater than 0.');
+      return;
+    }
+    setError('');
+    onCreatePurchase({
+      billNo,
+      supplierId,
+      supplierRefNo,
+      date,
+      items: validRows,
+      notes,
+    });
+  };
+
+  if (showForm) {
+    return (
+      <form onSubmit={handleSubmit} className="space-y-6" noValidate>
+        <div className="flex flex-col gap-3 border-b border-slate-200 pb-5 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => onToggleForm(false)}
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+              Back
+            </button>
+            <div>
+              <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+                Add Purchase (Stock In)
+              </h1>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Stock quantities are added to inventory automatically on save.
+              </p>
+            </div>
+          </div>
+          <button
+            type="submit"
+            className="inline-flex items-center justify-center rounded-md bg-blue-700 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-800 whitespace-nowrap dark:bg-blue-600 dark:hover:bg-blue-500"
+          >
+            Save Purchase Bill
+          </button>
+        </div>
+
+        {error && (
+          <div
+            role="alert"
+            className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
+          >
+            {error}
+          </div>
+        )}
+
+        <section className="grid grid-cols-1 gap-4 rounded-lg border border-slate-200 bg-white p-5 sm:p-6 md:grid-cols-12 dark:border-slate-800 dark:bg-slate-900">
+          <div className="md:col-span-5">
+            <label
+              htmlFor="pur-supplier"
+              className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-slate-300"
+            >
+              Supplier
+            </label>
+            <select
+              id="pur-supplier"
+              value={supplierId}
+              onChange={(e) => setSupplierId(e.target.value)}
+              className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700/15 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-500 dark:focus:ring-blue-500/20"
+            >
+              <option value="">Select supplier...</option>
+              {suppliers.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="md:col-span-2">
+            <label
+              htmlFor="pur-bill-no"
+              className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-slate-300"
+            >
+              Bill No.
+            </label>
+            <input
+              id="pur-bill-no"
+              type="text"
+              value={billNo}
+              onChange={(e) => setBillNo(e.target.value)}
+              className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700/15 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-500 dark:focus:ring-blue-500/20"
+            />
+          </div>
+          <div className="md:col-span-3">
+            <label
+              htmlFor="pur-ref-no"
+              className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-slate-300"
+            >
+              Supplier Bill / Ref No.
+            </label>
+            <input
+              id="pur-ref-no"
+              type="text"
+              value={supplierRefNo}
+              onChange={(e) => setSupplierRefNo(e.target.value)}
+              placeholder="e.g. ASI-9102"
+              className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700/15 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-blue-500 dark:focus:ring-blue-500/20"
+            />
+          </div>
+          <div className="md:col-span-2">
+            <label
+              htmlFor="pur-date"
+              className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-slate-300"
+            >
+              Date
+            </label>
+            <input
+              id="pur-date"
+              type="date"
+              value={date}
+              onChange={(e) => setDate(e.target.value)}
+              className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700/15 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-500 dark:focus:ring-blue-500/20"
+            />
+          </div>
+        </section>
+
+        <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+          <div className="overflow-x-auto lg:overflow-visible">
+            <table className="w-full min-w-[700px] border-collapse text-left text-sm">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-600 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-400">
+                  <th className="w-12 px-3 py-3 font-medium">Sr.</th>
+                  <th className="px-3 py-3 font-medium">Product Name</th>
+                  <th className="w-28 px-3 py-3 text-right font-medium">Qty Received</th>
+                  <th className="w-32 px-3 py-3 text-right font-medium">Purchase Rate</th>
+                  <th className="w-32 px-3 py-3 text-right font-medium">Amount</th>
+                  <th className="w-12 px-2 py-3 text-center font-medium">
+                    <span className="sr-only">Remove row</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {rows.map((row, idx) => {
+                  const calc = calculateLineAmount(row.quantity, row.rate, 0, 0);
+                  return (
+                    <tr key={row.id} className="align-top">
+                      <td className="px-3 py-3 font-mono text-xs text-slate-500 tabular-nums dark:text-slate-400">
+                        {idx + 1}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <ProductCombobox
+                          products={products}
+                          selectedProductId={row.productId}
+                          valueText={row.productName}
+                          ariaLabel={`Purchase product for row ${idx + 1}`}
+                          onSelect={(product) => {
+                            updateRow(row.id, {
+                              productId: product.id,
+                              productName: product.name,
+                              urduName: product.urduName,
+                              unit: product.unit,
+                              rate: product.rate,
+                            });
+                            requestAnimationFrame(() => {
+                              qtyRefs.current[row.id]?.focus();
+                              qtyRefs.current[row.id]?.select();
+                            });
+                          }}
+                          onCustomTextChange={(text) =>
+                            updateRow(row.id, { productId: '', productName: text, urduName: '' })
+                          }
+                        />
+                        {row.urduName && (
+                          <div className="mt-1">
+                            <UrduText
+                              text={row.urduName}
+                              className="text-xs text-slate-500 dark:text-slate-400"
+                            />
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <input
+                          ref={(el) => {
+                            qtyRefs.current[row.id] = el;
+                          }}
+                          type="number"
+                          min="0"
+                          step="any"
+                          aria-label={`Purchase quantity for row ${idx + 1}`}
+                          value={row.quantity}
+                          onChange={(e) =>
+                            updateRow(row.id, { quantity: Number(e.target.value) || 0 })
+                          }
+                          className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-2 text-right font-mono text-sm text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700/15 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-500 dark:focus:ring-blue-500/20"
+                        />
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <input
+                          type="number"
+                          min="0"
+                          step="any"
+                          aria-label={`Purchase rate for row ${idx + 1}`}
+                          value={row.rate}
+                          onChange={(e) => updateRow(row.id, { rate: Number(e.target.value) || 0 })}
+                          className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-2 text-right font-mono text-sm text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700/15 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-500 dark:focus:ring-blue-500/20"
+                        />
+                      </td>
+                      <td className="px-3 py-3 text-right font-mono text-sm font-medium text-slate-900 tabular-nums dark:text-slate-100">
+                        {formatCurrency(calc.amount, false)}
+                      </td>
+                      <td className="px-2 py-2.5 text-center">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setRows((prev) =>
+                              prev.length <= 1
+                                ? [createPurchaseRow()]
+                                : prev.filter((r) => r.id !== row.id),
+                            )
+                          }
+                          aria-label={`Remove purchase row ${idx + 1}`}
+                          className="rounded p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-700 dark:text-slate-500 dark:hover:bg-red-950/60 dark:hover:text-red-400"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-4 border-t border-slate-200 px-4 py-3 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={() => setRows((prev) => [...prev, createPurchaseRow()])}
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              Add Line Item
+            </button>
+            <div className="text-base font-bold text-slate-900 dark:text-slate-100">
+              Total Bill:{' '}
+              <span className="font-mono tabular-nums">{formatCurrency(totals.total)}</span>
+            </div>
+          </div>
+        </section>
+
+        <div className="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+          <label
+            htmlFor="pur-notes"
+            className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-slate-300"
+          >
+            Remarks (Optional)
+          </label>
+          <input
+            id="pur-notes"
+            type="text"
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+            placeholder="e.g. Received at godown #1"
+            className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700/15 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-blue-500 dark:focus:ring-blue-500/20"
+          />
+        </div>
+      </form>
+    );
+  }
+
+  const totalPurchased = purchases.reduce((sum, p) => sum + p.total, 0);
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col gap-4 border-b border-slate-200 pb-5 sm:flex-row sm:items-end sm:justify-between dark:border-slate-800">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+            Purchases (Stock In)
+          </h1>
+          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+            {purchases.length} {purchases.length === 1 ? 'bill' : 'bills'} recorded · Total{' '}
+            <span className="font-mono font-medium text-slate-900 tabular-nums dark:text-slate-100">
+              {formatCurrency(totalPurchased)}
+            </span>
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => onToggleForm(true)}
+          className="inline-flex items-center justify-center gap-2 rounded-md bg-blue-700 px-4 py-2.5 text-sm font-medium text-white hover:bg-blue-800 whitespace-nowrap dark:bg-blue-600 dark:hover:bg-blue-500"
+        >
+          <PackagePlus className="h-4 w-4" aria-hidden="true" />
+          Add Purchase (Stock In)
+        </button>
+      </div>
+
+      <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+        {purchases.length === 0 ? (
+          <div className="px-6 py-14 text-center text-sm text-slate-600 dark:text-slate-400">
+            No purchase bills recorded yet.
+          </div>
+        ) : (
+          <table className="w-full min-w-[680px] border-collapse text-left text-sm">
+            <thead>
+              <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-600 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-400">
+                <th className="px-4 py-3 font-medium">Bill No.</th>
+                <th className="px-4 py-3 font-medium">Supplier</th>
+                <th className="px-4 py-3 font-medium">Supplier Ref</th>
+                <th className="px-4 py-3 font-medium">Date</th>
+                <th className="px-4 py-3 text-right font-medium">Items</th>
+                <th className="px-4 py-3 text-right font-medium">Total</th>
+                <th className="px-4 py-3 text-right font-medium">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+              {purchases.map((pur) => (
+                <tr
+                  key={pur.id}
+                  className="transition-colors hover:bg-slate-50/70 dark:hover:bg-slate-800/50"
+                >
+                  <td className="px-4 py-3 font-mono text-xs font-medium text-slate-900 tabular-nums dark:text-slate-100">
+                    {pur.billNo}
+                  </td>
+                  <td className="px-4 py-3 font-medium text-slate-900 dark:text-slate-100">
+                    {pur.supplierName}
+                  </td>
+                  <td className="px-4 py-3 font-mono text-xs text-slate-500 dark:text-slate-400">
+                    {pur.supplierRefNo || '—'}
+                  </td>
+                  <td className="px-4 py-3 text-xs text-slate-600 whitespace-nowrap dark:text-slate-400">
+                    {formatDisplayDate(pur.date)}
+                  </td>
+                  <td className="px-4 py-3 text-right font-mono text-xs text-slate-600 tabular-nums dark:text-slate-400">
+                    {pur.items.length}
+                  </td>
+                  <td className="px-4 py-3 text-right font-mono font-medium text-slate-900 tabular-nums whitespace-nowrap dark:text-slate-100">
+                    {formatCurrency(pur.total)}
+                  </td>
+                  <td className="px-4 py-3 text-right">
+                    <button
+                      type="button"
+                      onClick={() => onDeletePurchase(pur)}
+                      aria-label={`Delete purchase ${pur.billNo}`}
+                      className="rounded p-1.5 text-slate-500 hover:bg-red-50 hover:text-red-700 dark:text-slate-400 dark:hover:bg-red-950/60 dark:hover:text-red-400"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </div>
+  );
+}
