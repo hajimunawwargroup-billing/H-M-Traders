@@ -5,6 +5,8 @@ import {
   Eye,
   FileDown,
   FilePlus2,
+  Landmark,
+  Mail,
   MapPin,
   MessageCircle,
   PackagePlus,
@@ -13,7 +15,17 @@ import {
   Trash2,
   User,
 } from 'lucide-react';
-import type { CompanyProfile, Invoice, Party, Payment, Purchase } from '../types/models';
+import type {
+  AppAccessMode,
+  Cheque,
+  CompanyProfile,
+  Invoice,
+  Party,
+  Payment,
+  Purchase,
+  SalesReturn,
+} from '../types/models';
+import { getRolePermissions } from '../utils/accessControl';
 import {
   buildPartyLedger,
   formatCurrency,
@@ -33,6 +45,9 @@ interface CustomerProfileViewProps {
   invoices: Invoice[];
   purchases: Purchase[];
   payments: Payment[];
+  salesReturns?: SalesReturn[];
+  cheques?: Cheque[];
+  accessMode?: AppAccessMode;
   onBack: () => void;
   onEditParty: (party: Party) => void;
   onDeleteParty: (party: Party) => void;
@@ -40,6 +55,7 @@ interface CustomerProfileViewProps {
   onNewPurchaseForSupplier: (supplierId: string) => void;
   onOpenInvoice: (invoice: Invoice) => void;
   onRecordPayment: (partyId: string) => void;
+  onRecordCheque?: (partyId: string) => void;
   onOpenStatement: () => void;
   onDeletePayment: (payment: Payment) => void;
 }
@@ -50,6 +66,9 @@ export function CustomerProfileView({
   invoices,
   purchases,
   payments,
+  salesReturns = [],
+  cheques = [],
+  accessMode = 'owner',
   onBack,
   onEditParty,
   onDeleteParty,
@@ -57,15 +76,25 @@ export function CustomerProfileView({
   onNewPurchaseForSupplier,
   onOpenInvoice,
   onRecordPayment,
+  onRecordCheque,
   onOpenStatement,
   onDeletePayment,
 }: CustomerProfileViewProps) {
+  const perms = getRolePermissions(accessMode);
   const [activeTab, setActiveTab] = useState<ProfileTab>('documents');
   const isCustomer = party.type === 'customer';
+  const pendingCheques = useMemo(
+    () => cheques.filter((c) => c.partyId === party.id && c.status === 'Pending'),
+    [cheques, party.id],
+  );
+  const pendingChequesTotal = useMemo(
+    () => pendingCheques.reduce((sum, c) => sum + c.amount, 0),
+    [pendingCheques],
+  );
 
   const summary = useMemo(
-    () => computePartyProfileSummary(party, invoices, purchases, payments),
-    [party, invoices, purchases, payments],
+    () => computePartyProfileSummary(party, invoices, purchases, payments, salesReturns),
+    [party, invoices, purchases, payments, salesReturns],
   );
 
   const partyInvoices = useMemo(
@@ -84,8 +113,8 @@ export function CustomerProfileView({
   );
 
   const ledgerEntries = useMemo(
-    () => buildPartyLedger(party, invoices, purchases, payments),
-    [party, invoices, purchases, payments],
+    () => buildPartyLedger(party, invoices, purchases, payments, salesReturns),
+    [party, invoices, purchases, payments, salesReturns],
   );
 
   const statusLabel = getClosingStatusLabel(party.type, summary.balance);
@@ -226,15 +255,17 @@ export function CustomerProfileView({
             Edit Profile
           </button>
 
-          <button
-            type="button"
-            onClick={() => onDeleteParty(party)}
-            aria-label={`Delete ${party.name}`}
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:border-red-200 hover:bg-red-50 hover:text-red-700 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-red-900/60 dark:hover:bg-red-950/60 dark:hover:text-red-400"
-          >
-            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-            <span className="sr-only sm:not-sr-only">Delete</span>
-          </button>
+          {perms.canDeleteRecords && (
+            <button
+              type="button"
+              onClick={() => onDeleteParty(party)}
+              aria-label={`Delete ${party.name}`}
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:border-red-200 hover:bg-red-50 hover:text-red-700 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-red-900/60 dark:hover:bg-red-950/60 dark:hover:text-red-400"
+            >
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="sr-only sm:not-sr-only">Delete</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -377,6 +408,15 @@ export function CustomerProfileView({
             </div>
             <div className="flex items-start justify-between gap-4 py-3">
               <dt className="flex items-center gap-1.5 text-xs text-slate-500 whitespace-nowrap dark:text-slate-400">
+                <Mail className="h-3.5 w-3.5 text-slate-400 dark:text-slate-500" aria-hidden="true" />
+                Email
+              </dt>
+              <dd className="text-right text-xs font-medium text-slate-900 dark:text-slate-100">
+                {party.email || '—'}
+              </dd>
+            </div>
+            <div className="flex items-start justify-between gap-4 py-3">
+              <dt className="flex items-center gap-1.5 text-xs text-slate-500 whitespace-nowrap dark:text-slate-400">
                 <MapPin className="h-3.5 w-3.5 text-slate-400 dark:text-slate-500" aria-hidden="true" />
                 Address
               </dt>
@@ -462,6 +502,73 @@ export function CustomerProfileView({
           )}
         </section>
       </div>
+
+      {/* Pending Post-Dated Cheques (Tracked separately from cleared ledger balance) */}
+      {(pendingCheques.length > 0 || onRecordCheque) && (
+        <section
+          aria-label="Pending cheques"
+          className="rounded-lg border border-amber-200 bg-amber-50/40 dark:border-amber-900/60 dark:bg-amber-950/20"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-amber-200/80 px-5 py-3 dark:border-amber-900/50">
+            <div className="flex items-center gap-2">
+              <Landmark className="h-4 w-4 text-amber-700 dark:text-amber-400" aria-hidden="true" />
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Pending Cheques (PDC) ({pendingCheques.length})
+              </h2>
+              <span className="text-xs text-amber-900/80 dark:text-amber-300/80">
+                · Held separately — not deducted from cleared ledger balance until cleared
+              </span>
+            </div>
+            <div className="flex items-center gap-3">
+              {pendingChequesTotal > 0 && (
+                <span className="font-mono text-sm font-bold text-amber-900 tabular-nums dark:text-amber-300">
+                  {formatCurrency(pendingChequesTotal)}
+                </span>
+              )}
+              {onRecordCheque && (
+                <button
+                  type="button"
+                  onClick={() => onRecordCheque(party.id)}
+                  className="rounded-md border border-amber-300 bg-white px-2.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-50 dark:border-amber-700 dark:bg-slate-900 dark:text-amber-300"
+                >
+                  + Record PDC
+                </button>
+              )}
+            </div>
+          </div>
+
+          {pendingCheques.length > 0 ? (
+            <div className="divide-y divide-amber-200/60 dark:divide-amber-900/40">
+              {pendingCheques.map((chq) => (
+                <div
+                  key={chq.id}
+                  className="flex flex-wrap items-center justify-between gap-3 px-5 py-2.5 text-xs"
+                >
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                    <span className="font-mono font-bold text-slate-900 dark:text-slate-100">
+                      Chq #{chq.chequeNo}
+                    </span>
+                    <span className="text-slate-700 dark:text-slate-300">{chq.bankName}</span>
+                    <span className="text-slate-500 dark:text-slate-400">
+                      Clearing: {formatDisplayDate(chq.dueDate)}
+                    </span>
+                    {chq.remarks && (
+                      <span className="text-slate-500 dark:text-slate-400">· {chq.remarks}</span>
+                    )}
+                  </div>
+                  <span className="font-mono font-semibold text-amber-900 tabular-nums dark:text-amber-300">
+                    {formatCurrency(chq.amount)} (Pending)
+                  </span>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="px-5 py-3 text-xs text-slate-600 dark:text-slate-400">
+              No pending post-dated cheques for {party.name}.
+            </p>
+          )}
+        </section>
+      )}
 
       {/* Tabbed Transaction History */}
       <section
@@ -680,14 +787,16 @@ export function CustomerProfileView({
                         {formatCurrency(pay.amount)}
                       </td>
                       <td className="px-3 py-3 text-center">
-                        <button
-                          type="button"
-                          onClick={() => onDeletePayment(pay)}
-                          aria-label={`Delete payment ${pay.voucherNo}`}
-                          className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-700 dark:text-slate-500 dark:hover:bg-red-950/60 dark:hover:text-red-400"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+                        {perms.canDeleteRecords && (
+                          <button
+                            type="button"
+                            onClick={() => onDeletePayment(pay)}
+                            aria-label={`Delete payment ${pay.voucherNo}`}
+                            className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-700 dark:text-slate-500 dark:hover:bg-red-950/60 dark:hover:text-red-400"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                       </td>
                     </tr>
                   ))}

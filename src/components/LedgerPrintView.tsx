@@ -1,8 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, Printer, RotateCcw } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowLeft, Download, FileSpreadsheet, Loader2, Printer, RotateCcw } from 'lucide-react';
 import type { CompanyProfile, LedgerEntry, Party } from '../types/models';
+import { DEFAULT_LOGO_PATH } from '../store/seedData';
 import { formatFixedAmount, formatInvoiceDate, getTodayIso } from '../utils/calculations';
+import { buildLedgerWorkbook, downloadWorkbook } from '../utils/excelExport';
 import { buildLedgerStatement } from '../utils/ledgerReport';
+import { buildPdfFilename, downloadElementAsA4Pdf } from '../utils/pdfExport';
 import { BrandLogo } from './BrandLogo';
 
 interface LedgerPrintViewProps {
@@ -10,6 +13,7 @@ interface LedgerPrintViewProps {
   entries: LedgerEntry[];
   company: CompanyProfile;
   onBack: () => void;
+  onToast?: (message: string, tone?: 'success' | 'error') => void;
 }
 
 export function LedgerPrintView({
@@ -17,10 +21,13 @@ export function LedgerPrintView({
   entries,
   company,
   onBack,
+  onToast,
 }: LedgerPrintViewProps) {
+  const sheetRef = useRef<HTMLElement>(null);
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [letterheadError, setLetterheadError] = useState(false);
+  const [pdfBusy, setPdfBusy] = useState(false);
 
   useEffect(() => {
     setLetterheadError(false);
@@ -31,99 +38,152 @@ export function LedgerPrintView({
     [party, entries, fromDate, toDate],
   );
 
-  const printedDate = formatInvoiceDate(getTodayIso());
+  const todayIso = getTodayIso();
+  const printedDate = formatInvoiceDate(todayIso);
   const showLetterhead = Boolean(company.letterheadDataUrl) && !letterheadError;
 
   const handlePrint = () => {
     window.print();
   };
 
+  const handleDownloadPdf = async () => {
+    if (!sheetRef.current) return;
+    setPdfBusy(true);
+    try {
+      const filename = buildPdfFilename('statement', todayIso, party.name);
+      await downloadElementAsA4Pdf(sheetRef.current, filename);
+      onToast?.(`Saved ${filename}`);
+    } catch (err) {
+      onToast?.(
+        err instanceof Error ? err.message : 'Could not generate statement PDF.',
+        'error',
+      );
+    } finally {
+      setPdfBusy(false);
+    }
+  };
+
+  const handleExportExcel = () => {
+    const wb = buildLedgerWorkbook(party, report, company);
+    const filename = buildPdfFilename('statement', todayIso, party.name).replace(/\.pdf$/i, '.xlsx');
+    downloadWorkbook(wb, filename);
+    onToast?.(`Saved ${filename}`);
+  };
+
   return (
     <div className="space-y-5">
       {/* Screen Toolbar */}
-      <div className="no-print flex flex-col gap-3 border-b border-slate-200 pb-4 lg:flex-row lg:items-center lg:justify-between dark:border-slate-800">
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={onBack}
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-          >
-            <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-            Back to Accounts
-          </button>
-          <span className="truncate text-sm font-medium text-slate-700 dark:text-slate-300">
-            {party.name} · Statement
-          </span>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <label htmlFor="stmt-from" className="text-xs font-medium text-slate-600 dark:text-slate-400">
-              From
-            </label>
-            <input
-              id="stmt-from"
-              type="date"
-              value={fromDate}
-              onChange={(e) => setFromDate(e.target.value)}
-              className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:focus:border-blue-500"
-            />
-            <label htmlFor="stmt-to" className="text-xs font-medium text-slate-600 dark:text-slate-400">
-              To
-            </label>
-            <input
-              id="stmt-to"
-              type="date"
-              value={toDate}
-              onChange={(e) => setToDate(e.target.value)}
-              className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:focus:border-blue-500"
-            />
-            {(fromDate || toDate) && (
-              <button
-                type="button"
-                onClick={() => {
-                  setFromDate('');
-                  setToDate('');
-                }}
-                className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
-              >
-                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                All Dates
-              </button>
-            )}
+      <div className="no-print space-y-3 border-b border-slate-200 pb-4 dark:border-slate-800">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={onBack}
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+              Back to Accounts
+            </button>
+            <span className="truncate text-sm font-semibold text-slate-800 dark:text-slate-200">
+              {party.name} · Statement
+            </span>
           </div>
 
-          <button
-            type="button"
-            onClick={handlePrint}
-            className="inline-flex items-center gap-2 rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white hover:bg-blue-800 whitespace-nowrap dark:bg-blue-600 dark:hover:bg-blue-500"
-          >
-            <Printer className="h-4 w-4" aria-hidden="true" />
-            Print / Save as PDF
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleExportExcel}
+              className="inline-flex items-center gap-1.5 rounded-md border border-emerald-300 bg-emerald-50/70 px-3 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap dark:border-emerald-800/80 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-950"
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5" aria-hidden="true" />
+              Export Excel (.xlsx)
+            </button>
+
+            <button
+              type="button"
+              disabled={pdfBusy}
+              onClick={handleDownloadPdf}
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-60 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
+            >
+              {pdfBusy ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              Download PDF
+            </button>
+
+            <button
+              type="button"
+              onClick={handlePrint}
+              className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-800 whitespace-nowrap dark:bg-blue-600 dark:hover:bg-blue-500"
+            >
+              <Printer className="h-3.5 w-3.5" aria-hidden="true" />
+              Print
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <label htmlFor="stmt-from" className="text-xs font-medium text-slate-600 dark:text-slate-400">
+            From
+          </label>
+          <input
+            id="stmt-from"
+            type="date"
+            value={fromDate}
+            onChange={(e) => setFromDate(e.target.value)}
+            className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:focus:border-blue-500"
+          />
+          <label htmlFor="stmt-to" className="text-xs font-medium text-slate-600 dark:text-slate-400">
+            To
+          </label>
+          <input
+            id="stmt-to"
+            type="date"
+            value={toDate}
+            onChange={(e) => setToDate(e.target.value)}
+            className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:focus:border-blue-500"
+          />
+          {(fromDate || toDate) && (
+            <button
+              type="button"
+              onClick={() => {
+                setFromDate('');
+                setToDate('');
+              }}
+              className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+            >
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              All Dates
+            </button>
+          )}
         </div>
       </div>
 
       {/* Official A4 Party Ledger Statement Sheet */}
       <article
+        ref={sheetRef}
         aria-label={`Account statement for ${party.name}`}
         className="print-sheet mx-auto flex min-h-[1080px] max-w-[820px] flex-col rounded-sm border border-slate-300 bg-white px-8 py-6 text-black shadow-xs sm:px-10 sm:py-7 dark:border-slate-700"
       >
-        {/* H.M TRADERS Official Letterhead */}
+        {/* H.M TRADERS Official Full-Width Letterhead Banner */}
         <header className="w-full">
           {showLetterhead ? (
-            <img
-              src={company.letterheadDataUrl!}
-              alt={`${company.name} — ${company.tagline}`}
-              referrerPolicy="no-referrer"
-              onError={() => setLetterheadError(true)}
-              className="block h-auto w-full object-contain"
-            />
+            <div className="w-full overflow-hidden">
+              <img
+                src={company.letterheadDataUrl!}
+                alt={`${company.name} — ${company.tagline}`}
+                referrerPolicy="no-referrer"
+                onError={() => setLetterheadError(true)}
+                className="block h-auto w-full object-contain"
+              />
+            </div>
           ) : (
             <div className="border-b-[3px] border-black pb-3">
               <div className="flex items-center justify-between gap-4">
                 <div className="flex items-center gap-3">
-                  <BrandLogo logoDataUrl={company.logoDataUrl} size="lg" />
+                  <BrandLogo logoDataUrl={company.logoDataUrl || DEFAULT_LOGO_PATH} size="lg" />
                   <div>
                     <div className="text-xs text-black">{company.address}</div>
                     <div className="font-mono text-xs text-black">{company.phones}</div>

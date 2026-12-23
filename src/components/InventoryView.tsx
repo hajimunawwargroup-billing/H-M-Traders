@@ -1,16 +1,44 @@
-import { useMemo, useState } from 'react';
-import { AlertTriangle, PackagePlus, Pencil, Plus, Search, Trash2 } from 'lucide-react';
-import { PRODUCT_CATEGORIES, type Product, type ProductCategory } from '../types/models';
-import { formatCurrency, getStockStatus } from '../utils/calculations';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Download,
+  FileSpreadsheet,
+  PackagePlus,
+  Pencil,
+  Percent,
+  Plus,
+  Search,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import {
+  PRODUCT_CATEGORIES,
+  type AppAccessMode,
+  type Party,
+  type Product,
+  type ProductCategory,
+} from '../types/models';
+import { getRolePermissions } from '../utils/accessControl';
+import { containsUrdu, formatCurrency, getStockStatus } from '../utils/calculations';
 import { buildLowStockSummary } from '../utils/lowStockAlerts';
+import { buildProductsCsv, triggerFileDownload } from '../utils/exportBackup';
+import { buildInventoryWorkbook, downloadWorkbook } from '../utils/excelExport';
+import { isQuantityTracked } from '../utils/wholesaleProduct';
 import { UrduText } from './UrduText';
 
 interface InventoryViewProps {
   products: Product[];
+  suppliers?: Party[];
+  accessMode?: AppAccessMode;
   initialLowStockOnly?: boolean;
   onAddProduct: () => void;
+  onImportProducts: () => void;
+  onOpenBulkPrice: (category: 'All' | ProductCategory, brand: 'All' | string) => void;
   onEditProduct: (product: Product) => void;
   onDeleteProduct: (product: Product) => void;
+  onDeleteSelectedProducts: (products: Product[]) => void;
+  onBulkSetTrackQuantity: (products: Product[], trackQuantity: boolean) => void;
+  onClearAllProducts: () => void;
   onRestockProduct: (product: Product) => void;
   onRestockAllLowStock: (products: Product[]) => void;
 }
@@ -19,17 +47,48 @@ type StockFilter = 'all' | 'low' | 'out';
 
 export function InventoryView({
   products,
+  suppliers = [],
+  accessMode = 'owner',
   initialLowStockOnly = false,
   onAddProduct,
+  onImportProducts,
+  onOpenBulkPrice,
   onEditProduct,
   onDeleteProduct,
+  onDeleteSelectedProducts,
+  onBulkSetTrackQuantity,
+  onClearAllProducts,
   onRestockProduct,
   onRestockAllLowStock,
 }: InventoryViewProps) {
+  const perms = getRolePermissions(accessMode);
   const [search, setSearch] = useState('');
+  const [brandFilter, setBrandFilter] = useState<'All' | string>('All');
   const [categoryFilter, setCategoryFilter] = useState<'All' | ProductCategory>('All');
   const [stockFilter, setStockFilter] = useState<StockFilter>(initialLowStockOnly ? 'low' : 'all');
   const [showAllAlerts, setShowAllAlerts] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const selectAllRef = useRef<HTMLInputElement>(null);
+
+  const availableCategories = useMemo(() => {
+    const set = new Set<string>(PRODUCT_CATEGORIES);
+    for (const p of products) {
+      if (p.category && p.category.trim()) set.add(p.category.trim());
+    }
+    return Array.from(set);
+  }, [products]);
+
+  const availableBrands = useMemo(() => {
+    const seen = new Map<string, string>();
+    for (const p of products) {
+      const trimmed = (p.brand ?? '').trim();
+      if (trimmed) {
+        const key = trimmed.toLowerCase();
+        if (!seen.has(key)) seen.set(key, trimmed);
+      }
+    }
+    return Array.from(seen.values()).sort((a, b) => a.localeCompare(b));
+  }, [products]);
 
   const alertSummary = useMemo(() => buildLowStockSummary(products), [products]);
   const visibleAlerts = showAllAlerts ? alertSummary.items : alertSummary.items.slice(0, 4);
@@ -37,7 +96,11 @@ export function InventoryView({
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
+    const targetBrand = brandFilter.trim().toLowerCase();
     return products.filter((p) => {
+      if (brandFilter !== 'All' && (p.brand ?? '').trim().toLowerCase() !== targetBrand) {
+        return false;
+      }
       if (categoryFilter !== 'All' && p.category !== categoryFilter) return false;
       const status = getStockStatus(p);
       if (stockFilter === 'low' && status === 'ok') return false;
@@ -46,39 +109,136 @@ export function InventoryView({
       return (
         p.name.toLowerCase().includes(q) ||
         p.urduName.toLowerCase().includes(q) ||
+        (p.code || '').toLowerCase().includes(q) ||
         p.sku.toLowerCase().includes(q) ||
+        (p.brand || '').toLowerCase().includes(q) ||
+        (p.packing || '').toLowerCase().includes(q) ||
         p.category.toLowerCase().includes(q)
       );
     });
-  }, [products, search, categoryFilter, stockFilter]);
+  }, [products, search, brandFilter, categoryFilter, stockFilter]);
 
   const totalValue = useMemo(
     () => filtered.reduce((sum, p) => sum + Math.max(0, p.stockQty) * p.rate, 0),
     [filtered],
   );
 
+  // Prune selection against existing products so deleted/replaced items never linger
+  const existingProductIds = useMemo(() => new Set(products.map((p) => p.id)), [products]);
+  const validSelectedIds = useMemo(() => {
+    const next = new Set<string>();
+    for (const id of selectedIds) {
+      if (existingProductIds.has(id)) next.add(id);
+    }
+    return next;
+  }, [selectedIds, existingProductIds]);
+
+  const selectedProducts = useMemo(
+    () => products.filter((p) => validSelectedIds.has(p.id)),
+    [products, validSelectedIds],
+  );
+
+  const visibleSelectedCount = useMemo(
+    () => filtered.filter((p) => validSelectedIds.has(p.id)).length,
+    [filtered, validSelectedIds],
+  );
+
+  const allVisibleSelected = filtered.length > 0 && visibleSelectedCount === filtered.length;
+  const someVisibleSelected = visibleSelectedCount > 0 && visibleSelectedCount < filtered.length;
+
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate = someVisibleSelected;
+    }
+  }, [someVisibleSelected]);
+
+  const toggleSelectOne = (productId: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(productId)) next.delete(productId);
+      else next.add(productId);
+      return next;
+    });
+  };
+
+  const toggleSelectAllVisible = () => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allVisibleSelected) {
+        for (const p of filtered) next.delete(p.id);
+      } else {
+        for (const p of filtered) next.add(p.id);
+      }
+      return next;
+    });
+  };
+
   return (
     <div className="space-y-6">
-      <div className="flex flex-col gap-4 border-b border-slate-200 pb-5 dark:border-slate-800 sm:flex-row sm:items-end sm:justify-between">
-        <div>
+      <div className="flex flex-col gap-4 border-b border-slate-200 pb-5 dark:border-slate-800 xl:flex-row xl:items-end xl:justify-between">
+        <div className="shrink-0">
           <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
             Inventory &amp; Products
           </h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
             Showing {filtered.length} of {products.length} items · Value{' '}
-            <span className="font-mono font-medium text-slate-900 tabular-nums dark:text-slate-100">
+            <span className="font-mono font-medium text-slate-900 tabular-nums whitespace-nowrap dark:text-slate-100">
               {formatCurrency(totalValue)}
             </span>
           </p>
         </div>
-        <button
-          type="button"
-          onClick={onAddProduct}
-          className="inline-flex items-center justify-center gap-2 rounded-md bg-blue-700 px-4 py-2.5 text-sm font-medium text-white hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 whitespace-nowrap"
-        >
-          <Plus className="h-4 w-4" aria-hidden="true" />
-          Add Product
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              const wb = buildInventoryWorkbook(filtered, perms.canViewCostPrice, suppliers);
+              downloadWorkbook(wb, 'hm-traders-inventory.xlsx');
+            }}
+            className="inline-flex items-center justify-center gap-1.5 rounded-md border border-emerald-300 bg-emerald-50/70 px-3 py-2 text-xs font-medium text-emerald-800 hover:bg-emerald-100/70 dark:border-emerald-800/80 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-950 whitespace-nowrap sm:text-sm"
+          >
+            <FileSpreadsheet className="h-4 w-4" aria-hidden="true" />
+            Export Excel (.xlsx)
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const csv = buildProductsCsv(filtered, suppliers, perms.canViewCostPrice);
+              triggerFileDownload('hm-traders-inventory.csv', csv, 'text/csv;charset=utf-8');
+            }}
+            className="inline-flex items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap sm:text-sm"
+          >
+            <Download className="h-4 w-4 text-slate-500 dark:text-slate-400" aria-hidden="true" />
+            Export CSV
+          </button>
+          {perms.canBulkUpdatePrices && (
+            <>
+              <button
+                type="button"
+                onClick={onImportProducts}
+                className="inline-flex items-center justify-center gap-1.5 rounded-md border border-blue-300 bg-blue-50/75 px-3 py-2 text-xs font-medium text-blue-800 hover:bg-blue-100/75 dark:border-blue-800/80 dark:bg-blue-950/50 dark:text-blue-300 dark:hover:bg-blue-950 whitespace-nowrap sm:text-sm"
+              >
+                <Upload className="h-4 w-4" aria-hidden="true" />
+                Import Products (Excel / CSV)
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenBulkPrice(categoryFilter, brandFilter)}
+                className="inline-flex items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap sm:text-sm"
+              >
+                <Percent className="h-4 w-4 text-slate-500 dark:text-slate-400" aria-hidden="true" />
+                Bulk Update Prices
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            onClick={onAddProduct}
+            className="inline-flex items-center justify-center gap-1.5 rounded-md bg-blue-700 px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 whitespace-nowrap sm:text-sm"
+          >
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            Add Product
+          </button>
+        </div>
       </div>
 
       {/* Prominent Low-Stock Alert Banner */}
@@ -126,10 +286,14 @@ export function InventoryView({
                       {alertSummary.lowStockCount} below threshold
                     </span>
                   )}
-                  {' · '}Est. reorder batch{' '}
-                  <span className="font-mono font-medium text-slate-900 tabular-nums dark:text-slate-100">
-                    {formatCurrency(alertSummary.estimatedRestockCost)}
-                  </span>
+                  {perms.canViewCostPrice && (
+                    <>
+                      {' · '}Est. reorder batch{' '}
+                      <span className="font-mono font-medium text-slate-900 tabular-nums dark:text-slate-100">
+                        {formatCurrency(alertSummary.estimatedRestockCost)}
+                      </span>
+                    </>
+                  )}
                 </p>
               </div>
             </div>
@@ -221,7 +385,7 @@ export function InventoryView({
 
       {/* Filters Toolbar */}
       <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-        <div className="relative w-full lg:max-w-sm">
+        <div className="relative w-full lg:max-w-xs">
           <Search
             className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400 dark:text-slate-500"
             aria-hidden="true"
@@ -232,12 +396,29 @@ export function InventoryView({
             aria-label="Search inventory products"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search English, Urdu, or code... (/)"
+            placeholder="Search brand, code, English, or Urdu... (/)"
             className="w-full rounded-md border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700/15 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-blue-500"
           />
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="sr-only" htmlFor="inv-brand-filter">
+            Filter by brand
+          </label>
+          <select
+            id="inv-brand-filter"
+            value={brandFilter}
+            onChange={(e) => setBrandFilter(e.target.value)}
+            className="rounded-md border border-slate-300 bg-white px-2.5 py-2 text-sm text-slate-800 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:focus:border-blue-500"
+          >
+            <option value="All">All Brands</option>
+            {availableBrands.map((b) => (
+              <option key={b} value={b}>
+                {b}
+              </option>
+            ))}
+          </select>
+
           <label className="sr-only" htmlFor="inv-category-filter">
             Filter by category
           </label>
@@ -245,10 +426,10 @@ export function InventoryView({
             id="inv-category-filter"
             value={categoryFilter}
             onChange={(e) => setCategoryFilter(e.target.value as 'All' | ProductCategory)}
-            className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:focus:border-blue-500"
+            className="rounded-md border border-slate-300 bg-white px-2.5 py-2 text-sm text-slate-800 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:focus:border-blue-500"
           >
             <option value="All">All Categories</option>
-            {PRODUCT_CATEGORIES.map((cat) => (
+            {availableCategories.map((cat) => (
               <option key={cat} value={cat}>
                 {cat}
               </option>
@@ -281,21 +462,109 @@ export function InventoryView({
               </button>
             ))}
           </div>
+          {perms.canDeleteRecords && filtered.length > 0 && (
+            <div
+              className="inline-flex items-center rounded-md border border-slate-300 bg-white text-xs dark:border-slate-700 dark:bg-slate-900"
+              role="group"
+              aria-label="Bulk track quantity for filtered products"
+            >
+              <span className="border-r border-slate-200 px-2.5 py-2 font-medium text-slate-500 dark:border-slate-700 dark:text-slate-400 whitespace-nowrap">
+                Track Filtered ({filtered.length}):
+              </span>
+              <button
+                type="button"
+                data-testid="bulk-track-filtered-on"
+                onClick={() => onBulkSetTrackQuantity(filtered, true)}
+                className="px-2.5 py-2 font-medium text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/40 whitespace-nowrap"
+              >
+                On
+              </button>
+              <button
+                type="button"
+                data-testid="bulk-track-filtered-off"
+                onClick={() => onBulkSetTrackQuantity(filtered, false)}
+                className="border-l border-slate-200 px-2.5 py-2 font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 whitespace-nowrap"
+              >
+                Off
+              </button>
+            </div>
+          )}
+          {perms.canDeleteRecords && products.length > 0 && (
+            <button
+              type="button"
+              onClick={onClearAllProducts}
+              className="inline-flex items-center justify-center gap-1.5 rounded-md border border-red-200 bg-white px-3 py-2 text-xs font-medium text-red-700 hover:border-red-300 hover:bg-red-50 dark:border-red-900/70 dark:bg-slate-900 dark:text-red-400 dark:hover:bg-red-950/50 whitespace-nowrap"
+            >
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              Clear All Products
+            </button>
+          )}
         </div>
       </div>
+
+      {/* Owner-only Bulk Selection Bar */}
+      {perms.canDeleteRecords && selectedProducts.length > 0 && (
+        <div
+          role="region"
+          aria-label="Bulk product actions"
+          data-testid="inventory-bulk-bar"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-blue-200 bg-blue-50/75 px-4 py-3 dark:border-blue-900/70 dark:bg-blue-950/35"
+        >
+          <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+            <span className="font-mono font-semibold tabular-nums">{selectedProducts.length}</span>{' '}
+            {selectedProducts.length === 1 ? 'product' : 'products'} selected
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="bulk-track-selected-on"
+              onClick={() => onBulkSetTrackQuantity(selectedProducts, true)}
+              className="rounded-md border border-emerald-300 bg-white px-3 py-1.5 text-xs font-medium text-emerald-800 hover:bg-emerald-50 dark:border-emerald-800 dark:bg-slate-900 dark:text-emerald-300 dark:hover:bg-emerald-950/50 whitespace-nowrap"
+            >
+              Track Qty: On
+            </button>
+            <button
+              type="button"
+              data-testid="bulk-track-selected-off"
+              onClick={() => onBulkSetTrackQuantity(selectedProducts, false)}
+              className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap"
+            >
+              Track Qty: Off
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedIds(new Set())}
+              className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap"
+            >
+              Clear Selection
+            </button>
+            <button
+              type="button"
+              onClick={() => onDeleteSelectedProducts(selectedProducts)}
+              className="inline-flex items-center gap-1.5 rounded-md bg-red-700 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-red-800 dark:bg-red-600 dark:hover:bg-red-500 whitespace-nowrap"
+            >
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              Delete Selected ({selectedProducts.length})
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Product Table */}
       <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
         {filtered.length === 0 ? (
           <div className="px-6 py-14 text-center">
             <p className="text-sm text-slate-600 dark:text-slate-400">
-              No products match your current filter.
+              {products.length === 0
+                ? 'No products in your catalog yet. Add a product or import an Excel/CSV file.'
+                : 'No products match your current filter.'}
             </p>
-            {(search || categoryFilter !== 'All' || stockFilter !== 'all') && (
+            {(search || brandFilter !== 'All' || categoryFilter !== 'All' || stockFilter !== 'all') && (
               <button
                 type="button"
                 onClick={() => {
                   setSearch('');
+                  setBrandFilter('All');
                   setCategoryFilter('All');
                   setStockFilter('all');
                 }}
@@ -306,9 +575,22 @@ export function InventoryView({
             )}
           </div>
         ) : (
-          <table className="w-full min-w-[780px] border-collapse text-left text-sm">
+          <table className="w-full min-w-[840px] border-collapse text-left text-sm">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-600 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-400">
+                {perms.canDeleteRecords && (
+                  <th className="w-10 px-4 py-3">
+                    <input
+                      ref={selectAllRef}
+                      type="checkbox"
+                      aria-label="Select all visible products"
+                      checked={allVisibleSelected}
+                      onChange={toggleSelectAllVisible}
+                      className="h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600 dark:border-slate-600 dark:bg-slate-900"
+                    />
+                  </th>
+                )}
+                <th className="px-4 py-3 font-medium">Product Code</th>
                 <th className="px-4 py-3 font-medium">Product Name</th>
                 <th className="px-4 py-3 font-medium">Category</th>
                 <th className="px-4 py-3 text-right font-medium">Current Stock</th>
@@ -321,29 +603,76 @@ export function InventoryView({
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
               {filtered.map((product) => {
                 const status = getStockStatus(product);
+                const displayCode = product.code || product.sku;
+                const isSelected = validSelectedIds.has(product.id);
                 return (
                   <tr
                     key={product.id}
-                    className="transition-colors hover:bg-slate-50/70 dark:hover:bg-slate-800/50"
+                    className={`transition-colors ${
+                      isSelected
+                        ? 'bg-red-50/40 hover:bg-red-50/70 dark:bg-red-950/20 dark:hover:bg-red-950/35'
+                        : 'hover:bg-slate-50/70 dark:hover:bg-slate-800/50'
+                    }`}
                   >
+                    {perms.canDeleteRecords && (
+                      <td className="w-10 px-4 py-3">
+                        <input
+                          type="checkbox"
+                          aria-label={`Select ${product.name}`}
+                          checked={isSelected}
+                          onChange={() => toggleSelectOne(product.id)}
+                          className="h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600 dark:border-slate-600 dark:bg-slate-900"
+                        />
+                      </td>
+                    )}
+                    <td className="px-4 py-3 whitespace-nowrap">
+                      <span className="inline-block rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-xs font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                        {displayCode || '—'}
+                      </span>
+                    </td>
                     <td className="px-4 py-3">
-                      <div className="font-medium text-slate-900 dark:text-slate-100">
-                        {product.name}
-                      </div>
-                      {product.urduName && (
-                        <div>
-                          <UrduText
-                            text={product.urduName}
-                            className="text-xs text-slate-600 dark:text-slate-400"
+                      <div className="flex items-start gap-2.5">
+                        {product.thumbnailDataUrl && (
+                          <img
+                            src={product.thumbnailDataUrl}
+                            alt={product.name}
+                            className="h-9 w-9 shrink-0 rounded-md border border-slate-200 bg-white object-cover dark:border-slate-700"
                           />
+                        )}
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              dir={containsUrdu(product.name) ? 'rtl' : 'ltr'}
+                              className={`font-medium text-slate-900 dark:text-slate-100 ${
+                                containsUrdu(product.name) ? 'font-urdu' : ''
+                              }`}
+                            >
+                              {product.name}
+                            </span>
+                            {product.brand && (
+                              <span className="inline-block shrink-0 rounded border border-blue-200 bg-blue-50/80 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-blue-800 dark:border-blue-800/80 dark:bg-blue-950/60 dark:text-blue-300">
+                                {product.brand}
+                              </span>
+                            )}
+                          </div>
+                          {product.urduName && (
+                            <div>
+                              <UrduText
+                                text={product.urduName}
+                                className="text-xs text-slate-600 dark:text-slate-400"
+                              />
+                            </div>
+                          )}
                         </div>
-                      )}
-                      <div className="font-mono text-xs text-slate-400 dark:text-slate-500">
-                        {product.sku}
                       </div>
                     </td>
                     <td className="px-4 py-3 text-sm text-slate-600 dark:text-slate-300">
-                      {product.category}
+                      <div>{product.category}</div>
+                      {product.packing && (
+                        <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                          {product.packing}
+                        </div>
+                      )}
                     </td>
                     <td className="px-4 py-3 text-right font-mono font-medium text-slate-900 tabular-nums whitespace-nowrap dark:text-slate-100">
                       {product.stockQty}{' '}
@@ -352,13 +681,27 @@ export function InventoryView({
                       </span>
                     </td>
                     <td className="px-4 py-3 text-right font-mono text-xs text-slate-500 tabular-nums dark:text-slate-400">
-                      {product.lowStockThreshold}
+                      {isQuantityTracked(product) ? product.lowStockThreshold : '—'}
                     </td>
                     <td className="px-4 py-3 text-right font-mono font-medium text-slate-900 tabular-nums whitespace-nowrap dark:text-slate-100">
-                      {formatCurrency(product.rate)}
+                      <div>{formatCurrency(product.rate)}</div>
+                      {perms.canViewCostPrice && (
+                        <div className="text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                          Cost {formatCurrency(product.costPrice)}
+                        </div>
+                      )}
+                      {((product.defaultSaleDiscount ?? 0) > 0 || (product.kgPerPcs ?? 0) > 0) && (
+                        <div className="text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                          {(product.defaultSaleDiscount ?? 0) > 0 && `Dis ${product.defaultSaleDiscount}%`}
+                          {(product.defaultSaleDiscount ?? 0) > 0 && (product.kgPerPcs ?? 0) > 0 && ' · '}
+                          {(product.kgPerPcs ?? 0) > 0 && `${product.kgPerPcs} kg/${product.unit}`}
+                        </div>
+                      )}
                     </td>
                     <td className="px-4 py-3 text-xs whitespace-nowrap">
-                      {status === 'out' ? (
+                      {!isQuantityTracked(product) ? (
+                        <span className="text-slate-500 dark:text-slate-400">Not tracked</span>
+                      ) : status === 'out' ? (
                         <span className="font-medium text-red-700 dark:text-red-400">
                           Out of stock
                         </span>
@@ -389,14 +732,16 @@ export function InventoryView({
                         >
                           <Pencil className="h-4 w-4" />
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => onDeleteProduct(product)}
-                          aria-label={`Delete ${product.name}`}
-                          className="rounded p-1.5 text-slate-500 hover:bg-red-50 hover:text-red-700 dark:text-slate-400 dark:hover:bg-red-950/60 dark:hover:text-red-400"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
+                        {perms.canDeleteRecords && (
+                          <button
+                            type="button"
+                            onClick={() => onDeleteProduct(product)}
+                            aria-label={`Delete ${product.name}`}
+                            className="rounded p-1.5 text-slate-500 hover:bg-red-50 hover:text-red-700 dark:text-slate-400 dark:hover:bg-red-950/60 dark:hover:text-red-400"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>

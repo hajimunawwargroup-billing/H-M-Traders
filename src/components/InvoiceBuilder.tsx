@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Plus, Trash2 } from 'lucide-react';
-import type { CompanyProfile, Party, Product } from '../types/models';
+import { ArrowLeft, History, Plus, ScanLine, Trash2 } from 'lucide-react';
+import type { CompanyProfile, Invoice, Party, Product } from '../types/models';
 import type { CreateInvoiceInput, LineItemDraft } from '../store/stateActions';
 import {
   calculateDiscountAmount,
@@ -8,10 +8,18 @@ import {
   calculateDueDate,
   calculateLineAmount,
   createId,
+  formatCurrency,
   formatFixedAmount,
   getTodayIso,
 } from '../utils/calculations';
 import { numberToWords } from '../utils/numberToWords';
+import { getCustomerLastRates } from '../utils/pricing';
+import {
+  clampDiscountPercent,
+  isQuantityTracked,
+  resolveSaleLineDefaults,
+  sanitizeKgPerPcs,
+} from '../utils/wholesaleProduct';
 import { ProductCombobox } from './ProductCombobox';
 import { UrduText } from './UrduText';
 
@@ -19,8 +27,11 @@ interface InvoiceBuilderProps {
   company: CompanyProfile;
   customers: Party[];
   products: Product[];
+  invoices: Invoice[];
   nextInvoiceNo: string;
   initialCustomerId?: string | null;
+  editingInvoice?: Invoice | null;
+  onScanBillPhoto?: () => void;
   onCancel: () => void;
   onSave: (input: CreateInvoiceInput) => void;
 }
@@ -31,12 +42,13 @@ function createEmptyRow(): LineItemDraft & { id: string } {
     productId: '',
     productName: '',
     urduName: '',
-    unit: 'Length',
+    unit: 'Pcs',
     quantity: 1,
     rate: 0,
     taxPercent: 0,
     discountPercent: 0,
     discount: 0,
+    kgPerPcs: 0,
   };
 }
 
@@ -44,22 +56,37 @@ export function InvoiceBuilder({
   company,
   customers,
   products,
+  invoices,
   nextInvoiceNo,
   initialCustomerId,
+  editingInvoice,
+  onScanBillPhoto,
   onCancel,
   onSave,
 }: InvoiceBuilderProps) {
+  const isEditing = Boolean(editingInvoice);
   const today = getTodayIso();
   const initialCustomer =
-    customers.find((c) => c.id === initialCustomerId) ?? customers[0] ?? null;
-  const [invoiceNo, setInvoiceNo] = useState(nextInvoiceNo);
+    customers.find((c) => c.id === (editingInvoice?.customerId ?? initialCustomerId)) ??
+    customers[0] ??
+    null;
+
+  const [invoiceNo, setInvoiceNo] = useState(editingInvoice?.invoiceNo ?? nextInvoiceNo);
   const [customerId, setCustomerId] = useState(initialCustomer?.id ?? '');
-  const [date, setDate] = useState(today);
+  const [date, setDate] = useState(editingInvoice?.date ?? today);
   const [termsDays, setTermsDays] = useState(
-    String(initialCustomer?.creditTermsDays ?? company.defaultTermsDays),
+    String(
+      editingInvoice?.termsDays ??
+        initialCustomer?.creditTermsDays ??
+        company.defaultTermsDays,
+    ),
   );
-  const [rows, setRows] = useState<(LineItemDraft & { id: string })[]>([createEmptyRow()]);
-  const [notes, setNotes] = useState('');
+  const [rows, setRows] = useState<(LineItemDraft & { id: string })[]>(() =>
+    editingInvoice && editingInvoice.items.length > 0
+      ? editingInvoice.items.map((item) => ({ ...item }))
+      : [createEmptyRow()],
+  );
+  const [notes, setNotes] = useState(editingInvoice?.notes ?? '');
   const [error, setError] = useState('');
 
   const productInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
@@ -71,12 +98,45 @@ export function InvoiceBuilder({
   const totalInWords = useMemo(() => numberToWords(totals.total), [totals.total]);
   const selectedCustomer = customers.find((c) => c.id === customerId);
 
+  // Remember last selling rate per customer
+  const customerLastRates = useMemo(
+    () => getCustomerLastRates(customerId, invoices, editingInvoice?.id),
+    [customerId, invoices, editingInvoice?.id],
+  );
+
+  const rowsWithDifferentLastRate = useMemo(
+    () =>
+      rows.filter((r) => {
+        if (!r.productId) return false;
+        const last = customerLastRates[r.productId];
+        return last && last.rate !== r.rate;
+      }),
+    [rows, customerLastRates],
+  );
+
   const handleCustomerChange = (nextCustomerId: string) => {
     setCustomerId(nextCustomerId);
     const nextCustomer = customers.find((c) => c.id === nextCustomerId);
     if (nextCustomer && nextCustomer.creditTermsDays !== undefined) {
       setTermsDays(String(nextCustomer.creditTermsDays));
     }
+  };
+
+  const handleApplyCustomerLastRatesToAll = () => {
+    setRows((prev) =>
+      prev.map((row) => {
+        if (!row.productId) return row;
+        const last = customerLastRates[row.productId];
+        if (!last) return row;
+        const pct = clampDiscountPercent(last.discountPercent ?? row.discountPercent ?? 0);
+        return {
+          ...row,
+          rate: last.rate,
+          discountPercent: pct,
+          discount: calculateDiscountAmount(row.quantity, last.rate, pct),
+        };
+      }),
+    );
   };
 
   const updateRow = (rowId: string, patch: Partial<LineItemDraft>) => {
@@ -110,13 +170,24 @@ export function InvoiceBuilder({
   };
 
   const handleSelectProduct = (rowId: string, product: Product) => {
-    updateRow(rowId, {
-      productId: product.id,
-      productName: product.name,
-      urduName: product.urduName,
-      unit: product.unit,
-      rate: product.rate,
-    });
+    const lastRateInfo = customerLastRates[product.id];
+    setRows((prev) =>
+      prev.map((r) => {
+        if (r.id !== rowId) return r;
+        const resolved = resolveSaleLineDefaults(product, r.quantity, lastRateInfo);
+        return {
+          ...r,
+          productId: product.id,
+          productName: product.name,
+          urduName: product.urduName,
+          unit: product.unit || 'Pcs',
+          rate: resolved.rate,
+          discountPercent: resolved.discountPercent,
+          discount: resolved.discount,
+          kgPerPcs: sanitizeKgPerPcs(product.kgPerPcs),
+        };
+      }),
+    );
     requestAnimationFrame(() => {
       qtyInputRefs.current[rowId]?.focus();
       qtyInputRefs.current[rowId]?.select();
@@ -170,20 +241,34 @@ export function InvoiceBuilder({
           </button>
           <div>
             <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
-              New Sales Invoice
+              {isEditing ? `Edit Sales Invoice #${editingInvoice?.invoiceNo}` : 'New Sales Invoice'}
             </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Stock deducts automatically on save · Press Ctrl+Enter to save
+              {isEditing
+                ? 'Stock adjusts automatically by the difference on save · Press Ctrl+Enter to save'
+                : 'Stock deducts automatically on save · Customer last rates auto-fill'}
             </p>
           </div>
         </div>
 
-        <button
-          type="submit"
-          className="inline-flex items-center justify-center rounded-md bg-blue-700 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-800 whitespace-nowrap dark:bg-blue-600 dark:hover:bg-blue-500"
-        >
-          Save &amp; Preview Invoice
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {!isEditing && onScanBillPhoto && (
+            <button
+              type="button"
+              onClick={onScanBillPhoto}
+              className="inline-flex items-center justify-center gap-1.5 rounded-md border border-blue-300 bg-blue-50/75 px-3.5 py-2.5 text-sm font-medium text-blue-800 hover:bg-blue-100/75 whitespace-nowrap dark:border-blue-800/80 dark:bg-blue-950/50 dark:text-blue-300 dark:hover:bg-blue-950"
+            >
+              <ScanLine className="h-4 w-4" aria-hidden="true" />
+              Scan Bill Photo
+            </button>
+          )}
+          <button
+            type="submit"
+            className="inline-flex items-center justify-center rounded-md bg-blue-700 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-800 whitespace-nowrap dark:bg-blue-600 dark:hover:bg-blue-500"
+          >
+            {isEditing ? 'Update & Preview Invoice' : 'Save & Preview Invoice'}
+          </button>
+        </div>
       </div>
 
       {error && (
@@ -225,6 +310,12 @@ export function InvoiceBuilder({
                   {selectedCustomer.accountNo}
                 </span>
                 {selectedCustomer.phone ? ` · ${selectedCustomer.phone}` : ''}
+                {Object.keys(customerLastRates).length > 0 && (
+                  <span className="ml-1.5 text-blue-700 dark:text-blue-400">
+                    · {Object.keys(customerLastRates).length} remembered{' '}
+                    {Object.keys(customerLastRates).length === 1 ? 'rate' : 'rates'}
+                  </span>
+                )}
               </p>
             )}
           </div>
@@ -294,9 +385,26 @@ export function InvoiceBuilder({
             />
           </div>
         </div>
+
+        {selectedCustomer && rowsWithDifferentLastRate.length > 0 && (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-blue-200 bg-blue-50/70 px-3.5 py-2 text-xs text-blue-900 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-200">
+            <span className="inline-flex items-center gap-1.5">
+              <History className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              {selectedCustomer.name} has previous selling rates on {rowsWithDifferentLastRate.length}{' '}
+              {rowsWithDifferentLastRate.length === 1 ? 'item' : 'items'} in this invoice.
+            </span>
+            <button
+              type="button"
+              onClick={handleApplyCustomerLastRatesToAll}
+              className="font-semibold text-blue-700 hover:underline dark:text-blue-300"
+            >
+              Apply last rates
+            </button>
+          </div>
+        )}
       </section>
 
-      {/* Dynamic Line Items Table matching exact PDF columns: SrNo, Product Name, Quantity, Rate, Dis %, Discount, Amount */}
+      {/* Dynamic Line Items Table */}
       <section className="rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
         <div className="overflow-x-auto lg:overflow-visible">
           <table className="w-full min-w-[820px] border-collapse text-left text-sm">
@@ -305,7 +413,7 @@ export function InvoiceBuilder({
                 <th className="w-12 px-3 py-3 font-medium">SrNo</th>
                 <th className="px-3 py-3 font-medium">Product Name</th>
                 <th className="w-24 px-3 py-3 text-right font-medium">Quantity</th>
-                <th className="w-28 px-3 py-3 text-right font-medium">Rate</th>
+                <th className="w-32 px-3 py-3 text-right font-medium">Rate</th>
                 <th className="w-20 px-3 py-3 text-right font-medium">Dis %</th>
                 <th className="w-28 px-3 py-3 text-right font-medium">Discount</th>
                 <th className="w-32 px-3 py-3 text-right font-medium">Amount</th>
@@ -318,7 +426,19 @@ export function InvoiceBuilder({
               {rows.map((row, idx) => {
                 const calc = calculateLineAmount(row.quantity, row.rate, 0, row.discount);
                 const stockProduct = products.find((p) => p.id === row.productId);
-                const exceedsStock = stockProduct && row.quantity > stockProduct.stockQty;
+                const originalQtyInEdit = editingInvoice
+                  ? editingInvoice.items
+                      .filter((i) => i.productId === row.productId)
+                      .reduce((s, i) => s + i.quantity, 0)
+                  : 0;
+                const availableStock = stockProduct ? stockProduct.stockQty + originalQtyInEdit : null;
+                const exceedsStock =
+                  stockProduct !== undefined &&
+                  isQuantityTracked(stockProduct) &&
+                  availableStock !== null &&
+                  row.quantity > availableStock;
+                const lastRate = row.productId ? customerLastRates[row.productId] : undefined;
+
                 return (
                   <tr key={row.id} className="align-top">
                     <td className="px-3 py-3 font-mono text-xs text-slate-500 tabular-nums dark:text-slate-400">
@@ -335,7 +455,12 @@ export function InvoiceBuilder({
                         }}
                         onSelect={(product) => handleSelectProduct(row.id, product)}
                         onCustomTextChange={(text) =>
-                          updateRow(row.id, { productId: '', productName: text, urduName: '' })
+                          updateRow(row.id, {
+                            productId: '',
+                            productName: text,
+                            urduName: '',
+                            kgPerPcs: 0,
+                          })
                         }
                       />
                       {row.urduName && (
@@ -346,9 +471,34 @@ export function InvoiceBuilder({
                           />
                         </div>
                       )}
-                      {exceedsStock && (
+                      {lastRate && (
+                        <p className="mt-1 text-[11px] text-blue-700 dark:text-blue-400">
+                          Last rate for {selectedCustomer?.name}:{' '}
+                          <span className="font-mono font-medium">
+                            {formatCurrency(lastRate.rate)}
+                          </span>{' '}
+                          (Inv #{lastRate.invoiceNo})
+                          {stockProduct && stockProduct.rate !== row.rate && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateRow(row.id, {
+                                  rate: stockProduct.rate,
+                                  discountPercent: clampDiscountPercent(
+                                    stockProduct.defaultSaleDiscount,
+                                  ),
+                                })
+                              }
+                              className="ml-2 underline hover:text-blue-900 dark:hover:text-blue-200"
+                            >
+                              Use catalog {formatCurrency(stockProduct.rate)}
+                            </button>
+                          )}
+                        </p>
+                      )}
+                      {exceedsStock && stockProduct && (
                         <p className="mt-1 text-xs font-medium text-amber-700 dark:text-amber-400">
-                          Only {stockProduct.stockQty} {stockProduct.unit} currently in stock
+                          Only {availableStock} {stockProduct.unit} currently available
                         </p>
                       )}
                     </td>
@@ -365,6 +515,9 @@ export function InvoiceBuilder({
                         onChange={(e) => updateRow(row.id, { quantity: Number(e.target.value) || 0 })}
                         className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-2 text-right font-mono text-sm text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700/15 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-500 dark:focus:ring-blue-500/20"
                       />
+                      <div className="mt-1 text-right text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                        {row.unit || 'Pcs'}
+                      </div>
                     </td>
                     <td className="px-3 py-2.5">
                       <input
@@ -509,7 +662,7 @@ export function InvoiceBuilder({
               type="submit"
               className="rounded-md bg-blue-700 px-5 py-2 text-sm font-medium text-white hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500"
             >
-              Save &amp; Preview
+              {isEditing ? 'Update & Preview' : 'Save & Preview'}
             </button>
           </div>
         </div>

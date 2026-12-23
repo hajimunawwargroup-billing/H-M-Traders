@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { DEFAULT_LOGO_PATH } from '../store/seedData';
 
 interface BrandLogoProps {
   logoDataUrl?: string | null;
@@ -7,24 +8,36 @@ interface BrandLogoProps {
 }
 
 export function BrandLogo({ logoDataUrl, size = 'md', inverted = false }: BrandLogoProps) {
+  const effectiveSrc = logoDataUrl || DEFAULT_LOGO_PATH;
+  const isDefaultLogo = effectiveSrc === DEFAULT_LOGO_PATH;
   const [imgFailed, setImgFailed] = useState(false);
 
   useEffect(() => {
     setImgFailed(false);
-  }, [logoDataUrl]);
+  }, [effectiveSrc]);
 
   const dimensions =
     size === 'sm' ? 'h-8 w-8' : size === 'lg' ? 'h-14 w-14' : 'h-10 w-10';
 
-  if (logoDataUrl && !imgFailed) {
+  if (effectiveSrc && !imgFailed) {
     return (
-      <div className={`${dimensions} shrink-0 overflow-hidden rounded-md border border-slate-200 bg-white flex items-center justify-center dark:border-slate-700`}>
+      <div
+        className={`${dimensions} shrink-0 overflow-hidden rounded-md border flex items-center justify-center ${
+          isDefaultLogo
+            ? 'border-slate-800/80 bg-black dark:border-slate-700'
+            : 'border-slate-200 bg-white dark:border-slate-700'
+        }`}
+      >
         <img
-          src={logoDataUrl}
+          src={effectiveSrc}
           alt="H.M TRADERS logo"
           referrerPolicy="no-referrer"
           onError={() => setImgFailed(true)}
-          className="h-full w-full object-contain p-0.5"
+          className={
+            isDefaultLogo
+              ? 'h-full w-full object-cover object-center'
+              : 'h-full w-full object-contain p-0.5'
+          }
         />
       </div>
     );

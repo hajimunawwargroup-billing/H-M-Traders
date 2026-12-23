@@ -1,14 +1,27 @@
 import { useEffect, useState } from 'react';
-import { RotateCcw, Upload, X } from 'lucide-react';
-import type { CompanyProfile } from '../types/models';
-import { DEFAULT_LETTERHEAD_PATH } from '../store/seedData';
+import { Download, FileSpreadsheet, Lock, RotateCcw, Upload, X } from 'lucide-react';
+import type { AppState, CompanyProfile } from '../types/models';
+import { DEFAULT_LETTERHEAD_PATH, DEFAULT_LOGO_PATH } from '../store/seedData';
+import { isValidPin } from '../utils/accessControl';
+import {
+  parseAndValidateBackup,
+  serializeBackup,
+  triggerFileDownload,
+} from '../utils/exportBackup';
+import { buildFullBusinessWorkbook, downloadWorkbook } from '../utils/excelExport';
+import { getTodayIso } from '../utils/calculations';
+import type { UsePWAInstallResult } from '../hooks/usePWAInstall';
 import { BrandLogo } from './BrandLogo';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface SettingsModalProps {
   open: boolean;
   company: CompanyProfile;
+  appState: AppState;
+  pwa: UsePWAInstallResult;
   onClose: () => void;
   onSave: (company: CompanyProfile) => void;
+  onRestoreBackup: (restored: AppState) => void;
   onRequestReset: () => void;
 }
 
@@ -17,8 +30,11 @@ const MAX_IMAGE_BYTES = 1024 * 1024; // 1 MB to keep localStorage fast & reliabl
 export function SettingsModal({
   open,
   company,
+  appState,
+  pwa,
   onClose,
   onSave,
+  onRestoreBackup,
   onRequestReset,
 }: SettingsModalProps) {
   const [form, setForm] = useState<CompanyProfile>(company);
@@ -68,9 +84,50 @@ export function SettingsModal({
     reader.readAsDataURL(file);
   };
 
+  const handleDownloadBackup = () => {
+    const json = serializeBackup(appState);
+    triggerFileDownload(
+      `hm-traders-backup-${getTodayIso()}.json`,
+      json,
+      'application/json;charset=utf-8',
+    );
+  };
+
+  const handleRestoreFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = typeof reader.result === 'string' ? reader.result : '';
+      const result = parseAndValidateBackup(text);
+      if (!result.ok) {
+        setUploadError(result.error);
+        return;
+      }
+      setUploadError('');
+      onRestoreBackup(result.state);
+    };
+    reader.onerror = () => {
+      setUploadError('Could not read the selected backup file.');
+    };
+    reader.readAsText(file);
+  };
+
+  const handleDownloadFullExcel = () => {
+    const today = getTodayIso();
+    const wb = buildFullBusinessWorkbook(appState, today);
+    downloadWorkbook(wb, `hm-traders-full-business-report-${today}.xlsx`);
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    onSave(form);
+    if (!isValidPin(form.ownerPin || '')) {
+      setUploadError('Owner PIN must be exactly 4 numeric digits (e.g. 1234).');
+      return;
+    }
+    setUploadError('');
+    onSave({ ...form, ownerPin: form.ownerPin.trim() });
   };
 
   return (
@@ -83,7 +140,7 @@ export function SettingsModal({
       <div className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4 dark:border-slate-800">
           <h2 id="settings-modal-title" className="text-base font-semibold text-slate-900 dark:text-slate-100">
-            Company &amp; Invoice Settings
+            Company &amp; Data Settings
           </h2>
           <button
             type="button"
@@ -147,11 +204,11 @@ export function SettingsModal({
 
           {/* Sidebar Logo */}
           <div className="flex items-center gap-4">
-            <BrandLogo logoDataUrl={form.logoDataUrl} size="md" />
+            <BrandLogo logoDataUrl={form.logoDataUrl} size="lg" />
             <div className="flex flex-wrap items-center gap-2">
               <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800">
                 <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                Upload Sidebar Logo
+                Replace Logo
                 <input
                   type="file"
                   accept="image/*"
@@ -159,13 +216,13 @@ export function SettingsModal({
                   className="sr-only"
                 />
               </label>
-              {form.logoDataUrl && (
+              {form.logoDataUrl !== DEFAULT_LOGO_PATH && (
                 <button
                   type="button"
-                  onClick={() => setForm((prev) => ({ ...prev, logoDataUrl: null }))}
-                  className="text-xs font-medium text-red-700 hover:underline dark:text-red-400"
+                  onClick={() => setForm((prev) => ({ ...prev, logoDataUrl: DEFAULT_LOGO_PATH }))}
+                  className="text-xs font-medium text-blue-700 hover:underline dark:text-blue-400"
                 >
-                  Remove
+                  Use Default
                 </button>
               )}
             </div>
@@ -293,6 +350,49 @@ export function SettingsModal({
             </div>
             <div>
               <label
+                htmlFor="co-opening-cash"
+                className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-slate-300"
+              >
+                Base Opening Cash (Rs.)
+              </label>
+              <input
+                id="co-opening-cash"
+                type="number"
+                step="any"
+                value={form.openingCashBalance ?? 0}
+                onChange={(e) =>
+                  setForm({ ...form, openingCashBalance: Number(e.target.value) || 0 })
+                }
+                className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700/15 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-500 dark:focus:ring-blue-500/20"
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="co-owner-pin"
+                className="mb-1.5 flex items-center gap-1 text-xs font-medium text-slate-700 dark:text-slate-300"
+              >
+                <Lock className="h-3 w-3 text-slate-500" aria-hidden="true" />
+                Owner PIN (4 Digits)
+              </label>
+              <input
+                id="co-owner-pin"
+                type="text"
+                inputMode="numeric"
+                maxLength={4}
+                value={form.ownerPin ?? '1234'}
+                onChange={(e) => {
+                  const digits = e.target.value.replace(/\D/g, '').slice(0, 4);
+                  setForm({ ...form, ownerPin: digits });
+                }}
+                placeholder="1234"
+                className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-sm tracking-widest text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700/15 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-500 dark:focus:ring-blue-500/20"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <label
                 htmlFor="co-prep"
                 className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-slate-300"
               >
@@ -320,6 +420,49 @@ export function SettingsModal({
                 onChange={(e) => setForm({ ...form, approvedByLabel: e.target.value })}
                 className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700/15 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-500 dark:focus:ring-blue-500/20"
               />
+            </div>
+          </div>
+
+          {/* Install PWA App Card (hidden automatically once installed) */}
+          <PWAInstallButton pwa={pwa} variant="settings" />
+
+          {/* Data Backup & Restore */}
+          <div className="space-y-2.5 rounded-md border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-800/50">
+            <div>
+              <h3 className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                One-Click Data Backup &amp; Restore
+              </h3>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                Save a full JSON snapshot of all products, customers, invoices, returns, purchases, payments, and expenses, or restore from a previous backup.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleDownloadFullExcel}
+                className="inline-flex items-center gap-1.5 rounded-md border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap dark:border-emerald-800/80 dark:bg-emerald-950/60 dark:text-emerald-300 dark:hover:bg-emerald-950"
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5" aria-hidden="true" />
+                Export Full Business Report (.xlsx)
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadBackup}
+                className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                <Download className="h-3.5 w-3.5 text-slate-600 dark:text-slate-400" aria-hidden="true" />
+                Download Backup (.json)
+              </button>
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800">
+                <Upload className="h-3.5 w-3.5 text-slate-600 dark:text-slate-400" aria-hidden="true" />
+                Restore Backup (.json)
+                <input
+                  type="file"
+                  accept="application/json,.json"
+                  onChange={handleRestoreFile}
+                  className="sr-only"
+                />
+              </label>
             </div>
           </div>
 

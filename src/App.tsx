@@ -1,43 +1,104 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { AppState, Invoice, Party, PartyType, Payment, Product, Purchase, ViewId } from './types/models';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import { auth, googleProvider, waitForFirestorePendingWrites } from './firebase';
+import { useOnlineStatus } from './hooks/useOnlineStatus';
+import { usePWAInstall } from './hooks/usePWAInstall';
+import type {
+  AppAccessMode,
+  AppState,
+  Cheque,
+  Expense,
+  Invoice,
+  Party,
+  PartyType,
+  Payment,
+  Product,
+  ProductCategory,
+  Purchase,
+  SalesReturn,
+  ViewId,
+} from './types/models';
 import { localStorageRepository } from './store/repository';
 import {
+  checkWorkspaceExists,
+  subscribeWorkspaceCloud,
+  syncStateDeltaToCloud,
+  uploadFullWorkspaceToCloud,
+} from './store/cloudSync';
+import {
+  applyBulkPriceUpdate,
+  bulkSetTrackQuantity,
+  clearAllProducts,
   createInvoice,
   createPurchase,
+  createSalesReturn,
+  deleteCheque,
+  deleteExpense,
   deleteInvoice,
   deleteParty,
-  deleteProduct,
   deletePayment,
+  deleteProduct,
+  deleteProductsBatch,
   deletePurchase,
+  deleteSalesReturn,
+  importProductsBatch,
+  markChequeBounced,
+  markChequeCleared,
+  recordCheque,
+  recordExpense,
   recordPayment,
   saveParty,
   saveProduct,
   updateCompanyProfile,
+  updateInvoice,
+  type ChequeInput,
   type CreateInvoiceInput,
   type CreatePurchaseInput,
+  type CreateSalesReturnInput,
+  type ExpenseInput,
   type PartyInput,
   type PaymentInput,
   type ProductInput,
 } from './store/stateActions';
+import { getRolePermissions } from './utils/accessControl';
+import type { ParsedProductImportRow } from './utils/productImport';
+import type { BulkPriceMode, BulkPriceRounding } from './utils/pricing';
 import { computePartyBalance, createId, formatCurrency, getStockStatus } from './utils/calculations';
+import { resolvePreferredSupplierIdForRestock } from './utils/wholesaleProduct';
 import {
   applyThemeToDocument,
   loadThemePreference,
   saveThemePreference,
   type ThemeMode,
 } from './utils/theme';
-import { AppShell } from './components/AppShell';
+import { AppShell, type CloudSyncState } from './components/AppShell';
 import { DashboardView } from './components/DashboardView';
 import { InventoryView } from './components/InventoryView';
 import { SalesView, type SalesSubView } from './components/SalesView';
 import { PurchasesView } from './components/PurchasesView';
-import { AccountsView } from './components/AccountsView';
+import { AccountsView, type AccountsSubTab } from './components/AccountsView';
+import { ReportsView } from './components/ReportsView';
 import { ProductModal } from './components/ProductModal';
+import { ProductImportModal } from './components/ProductImportModal';
+import { BulkPriceModal } from './components/BulkPriceModal';
+import { SalesReturnModal } from './components/SalesReturnModal';
+import { ExpenseModal } from './components/ExpenseModal';
 import { PaymentModal } from './components/PaymentModal';
 import { PartyModal } from './components/PartyModal';
 import { SettingsModal } from './components/SettingsModal';
+import { PinUnlockModal } from './components/PinUnlockModal';
+import {
+  OverdueReminderModal,
+  type ReminderModalTarget,
+} from './components/OverdueReminderModal';
+import { ChequeModal } from './components/ChequeModal';
+import { SendQueueModal } from './components/SendQueueModal';
+import { BillScanModal } from './components/BillScanModal';
+import { AiAssistantDrawer } from './components/AiAssistantDrawer';
 import { ConfirmDialog } from './components/ConfirmDialog';
+import { PWAUpdateBanner } from './components/PWAUpdateBanner';
 import { Toast, type ToastMessage } from './components/Toast';
+import type { BillScanMode } from './utils/aiBillMatcher';
 
 interface PendingConfirm {
   title: string;
@@ -51,6 +112,20 @@ export function App() {
   const [state, setState] = useState<AppState>(() => localStorageRepository.load());
   const [theme, setTheme] = useState<ThemeMode>(() => loadThemePreference());
   const [activeView, setActiveView] = useState<ViewId>('dashboard');
+  const [accessMode, setAccessMode] = useState<AppAccessMode>('owner');
+  const perms = getRolePermissions(accessMode);
+
+  // Offline-first PWA & Cloud Sync state
+  const isOnline = useOnlineStatus();
+  const pwa = usePWAInstall();
+  const [cloudUser, setCloudUser] = useState<User | null>(null);
+  const [cloudSyncState, setCloudSyncState] = useState<CloudSyncState>('offline');
+  const [hasPendingOfflineWrites, setHasPendingOfflineWrites] = useState(false);
+  const stateRef = useRef<AppState>(state);
+  const prevStateRef = useRef<AppState>(state);
+  const knownPathsRef = useRef<Set<string>>(new Set());
+  const isApplyingRemoteRef = useRef(false);
+  const cloudReadyRef = useRef(false);
 
   // Sub-view states
   const [salesMode, setSalesMode] = useState<SalesSubView>('list');
@@ -62,22 +137,204 @@ export function App() {
   const [purchaseFormSessionKey, setPurchaseFormSessionKey] = useState(0);
   const [purchaseInitialSupplierId, setPurchaseInitialSupplierId] = useState<string | null>(null);
   const [prefillPurchaseProducts, setPrefillPurchaseProducts] = useState<Product[]>([]);
+  const [accountsInitialTab, setAccountsInitialTab] = useState<AccountsSubTab>('directory');
+  const [accountsTabKey, setAccountsTabKey] = useState(0);
 
   // Modals
   const [productModalOpen, setProductModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [bulkPriceOpen, setBulkPriceOpen] = useState(false);
+  const [bulkPriceCategory, setBulkPriceCategory] = useState<'All' | ProductCategory>('All');
+  const [bulkPriceBrand, setBulkPriceBrand] = useState<'All' | string>('All');
+  const [returnInvoice, setReturnInvoice] = useState<Invoice | null>(null);
+  const [expenseModalOpen, setExpenseModalOpen] = useState(false);
+  const [expenseDefaultDate, setExpenseDefaultDate] = useState<string | undefined>(undefined);
   const [paymentModalOpen, setPaymentModalOpen] = useState(false);
   const [paymentInitialPartyId, setPaymentInitialPartyId] = useState<string | null>(null);
   const [partyModalOpen, setPartyModalOpen] = useState(false);
   const [editingParty, setEditingParty] = useState<Party | null>(null);
   const [partyDefaultType, setPartyDefaultType] = useState<PartyType>('customer');
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [pinModalOpen, setPinModalOpen] = useState(false);
+  const [chequeModalOpen, setChequeModalOpen] = useState(false);
+  const [chequeDefaultPartyId, setChequeDefaultPartyId] = useState<string | undefined>(undefined);
+  const [reminderTarget, setReminderTarget] = useState<ReminderModalTarget | null>(null);
+  const [sendQueueInvoices, setSendQueueInvoices] = useState<Invoice[] | null>(null);
+  const [billScanMode, setBillScanMode] = useState<BillScanMode | null>(null);
+  const [aiAssistantOpen, setAiAssistantOpen] = useState(false);
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
+  const showToast = useCallback((text: string, tone: 'success' | 'error' = 'success') => {
+    const id = createId('toast');
+    setToast({ id, tone, text });
+  }, []);
+
+  const handleToggleAccessMode = useCallback(() => {
+    if (accessMode === 'owner') {
+      setAccessMode('staff');
+      setSettingsOpen(false);
+      setBulkPriceOpen(false);
+      setImportModalOpen(false);
+      if (salesMode === 'edit') {
+        setSalesMode('preview');
+      }
+      showToast('Locked to Staff Mode (cost rates, profit reports & edits hidden)');
+    } else {
+      setPinModalOpen(true);
+    }
+  }, [accessMode, salesMode, showToast]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), 3600);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  // Persist locally & push incremental delta to Firestore when Cloud Sync is active
   useEffect(() => {
     localStorageRepository.save(state);
-  }, [state]);
+    stateRef.current = state;
+
+    if (isApplyingRemoteRef.current) {
+      isApplyingRemoteRef.current = false;
+      prevStateRef.current = state;
+      return;
+    }
+
+    const previous = prevStateRef.current;
+    prevStateRef.current = state;
+
+    if (cloudUser && cloudReadyRef.current && previous !== state) {
+      if (!navigator.onLine) {
+        setHasPendingOfflineWrites(true);
+        setCloudSyncState('offline');
+        // Queue writes into Firestore's persistentLocalCache so they auto-sync on reconnect
+        void syncStateDeltaToCloud(cloudUser.uid, previous, state, knownPathsRef.current).catch(
+          () => {
+            // Safely preserved in localStorage & Firestore local cache until back online
+          },
+        );
+      } else {
+        setCloudSyncState('syncing');
+        void syncStateDeltaToCloud(cloudUser.uid, previous, state, knownPathsRef.current)
+          .then(() => {
+            setHasPendingOfflineWrites(false);
+            setCloudSyncState('synced');
+          })
+          .catch(() => {
+            setCloudSyncState('error');
+          });
+      }
+    }
+  }, [state, cloudUser]);
+
+  // Flush queued Firestore offline writes automatically when internet connectivity returns
+  useEffect(() => {
+    if (!isOnline || !cloudUser) return;
+    let active = true;
+    if (hasPendingOfflineWrites || cloudSyncState === 'offline' || cloudSyncState === 'error') {
+      setCloudSyncState('syncing');
+      void waitForFirestorePendingWrites()
+        .then(() => {
+          if (!active) return;
+          setHasPendingOfflineWrites(false);
+          setCloudSyncState('synced');
+        })
+        .catch(() => {
+          if (!active) return;
+          setCloudSyncState('error');
+        });
+    }
+    return () => {
+      active = false;
+    };
+  }, [isOnline, cloudUser, hasPendingOfflineWrites, cloudSyncState]);
+
+  // Subscribe to Firebase Auth & live Firestore workspace
+  useEffect(() => {
+    let unsubCloud: (() => void) | null = null;
+    let active = true;
+
+    const unsubAuth = onAuthStateChanged(auth, async (user) => {
+      if (unsubCloud) {
+        unsubCloud();
+        unsubCloud = null;
+      }
+      cloudReadyRef.current = false;
+      knownPathsRef.current.clear();
+      setCloudUser(user);
+
+      if (!user) {
+        setCloudSyncState('offline');
+        return;
+      }
+
+      setCloudSyncState('syncing');
+      try {
+        const exists = await checkWorkspaceExists(user.uid);
+        if (!active) return;
+
+        if (!exists) {
+          await uploadFullWorkspaceToCloud(user.uid, stateRef.current, knownPathsRef.current);
+          if (!active) return;
+        }
+
+        unsubCloud = subscribeWorkspaceCloud(
+          user.uid,
+          {
+            logoDataUrl: stateRef.current.company.logoDataUrl,
+            letterheadDataUrl: stateRef.current.company.letterheadDataUrl,
+          },
+          knownPathsRef.current,
+          (remoteState) => {
+            if (!active) return;
+            isApplyingRemoteRef.current = true;
+            prevStateRef.current = remoteState;
+            setState(remoteState);
+            cloudReadyRef.current = true;
+            setCloudSyncState('synced');
+          },
+          () => {
+            if (!active) return;
+            setCloudSyncState('error');
+          },
+        );
+      } catch {
+        if (!active) return;
+        setCloudSyncState('error');
+      }
+    });
+
+    return () => {
+      active = false;
+      unsubAuth();
+      if (unsubCloud) unsubCloud();
+    };
+  }, []);
+
+  const handleSignInCloud = useCallback(async () => {
+    try {
+      await signInWithPopup(auth, googleProvider);
+      showToast('Connected to Cloud Sync');
+    } catch (err) {
+      const code = (err as { code?: string })?.code ?? '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        return;
+      }
+      showToast('Could not sign in with Google. Please try again.', 'error');
+    }
+  }, [showToast]);
+
+  const handleSignOutCloud = useCallback(async () => {
+    try {
+      await signOut(auth);
+      showToast('Signed out of Cloud Sync (local data preserved)');
+    } catch {
+      showToast('Could not sign out right now.', 'error');
+    }
+  }, [showToast]);
 
   useEffect(() => {
     applyThemeToDocument(theme);
@@ -87,17 +344,6 @@ export function App() {
   const handleToggleTheme = useCallback(() => {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   }, []);
-
-  const showToast = useCallback((text: string, tone: 'success' | 'error' = 'success') => {
-    const id = createId('toast');
-    setToast({ id, tone, text });
-  }, []);
-
-  useEffect(() => {
-    if (!toast) return;
-    const timer = window.setTimeout(() => setToast(null), 3600);
-    return () => window.clearTimeout(timer);
-  }, [toast]);
 
   const customers = useMemo(
     () => state.parties.filter((p) => p.type === 'customer'),
@@ -114,10 +360,16 @@ export function App() {
   const balancesById = useMemo(() => {
     const map: Record<string, number> = {};
     for (const party of state.parties) {
-      map[party.id] = computePartyBalance(party, state.invoices, state.purchases, state.payments);
+      map[party.id] = computePartyBalance(
+        party,
+        state.invoices,
+        state.purchases,
+        state.payments,
+        state.salesReturns,
+      );
     }
     return map;
-  }, [state.parties, state.invoices, state.purchases, state.payments]);
+  }, [state.parties, state.invoices, state.purchases, state.payments, state.salesReturns]);
 
   // Navigation helpers
   const handleNavigate = useCallback((view: ViewId) => {
@@ -153,15 +405,15 @@ export function App() {
 
   const handleQuickNewPurchase = useCallback(
     (prefill?: Product | Product[], supplierId?: string | null) => {
+      const prefillList = Array.isArray(prefill) ? prefill : prefill ? [prefill] : [];
+      const validSupplierIds = new Set(
+        stateRef.current.parties.filter((p) => p.type === 'supplier').map((s) => s.id),
+      );
+      const resolvedSupplierId =
+        supplierId ?? resolvePreferredSupplierIdForRestock(prefillList, validSupplierIds);
       setActiveView('purchases');
-      setPurchaseInitialSupplierId(supplierId ?? null);
-      if (Array.isArray(prefill)) {
-        setPrefillPurchaseProducts(prefill);
-      } else if (prefill) {
-        setPrefillPurchaseProducts([prefill]);
-      } else {
-        setPrefillPurchaseProducts([]);
-      }
+      setPurchaseInitialSupplierId(resolvedSupplierId);
+      setPrefillPurchaseProducts(prefillList);
       setPurchaseFormSessionKey((k) => k + 1);
       setShowPurchaseForm(true);
     },
@@ -184,6 +436,81 @@ export function App() {
     showToast(input.id ? `Updated ${product.name}` : `Added ${product.name} to inventory`);
   };
 
+  const handleQuickCreateProductFromScan = useCallback(
+    (input: ProductInput): Product => {
+      const { state: next, product } = saveProduct(stateRef.current, input);
+      stateRef.current = next;
+      setState(next);
+      showToast(`Created product "${product.name}" (${product.code})`);
+      return product;
+    },
+    [showToast],
+  );
+
+  const handleImportProducts = (
+    rows: ParsedProductImportRow[],
+    options: { replaceExisting: boolean },
+  ) => {
+    if (!perms.canBulkUpdatePrices) return;
+    if (options.replaceExisting && state.products.length > 0) {
+      if (!perms.canDeleteRecords) return;
+      setPendingConfirm({
+        title: 'Replace entire product catalog?',
+        message: `This will permanently delete all ${state.products.length} current products and replace them with ${rows.length} ${
+          rows.length === 1 ? 'product' : 'products'
+        } from the uploaded file. Existing saved invoices will keep their printed item names.`,
+        confirmLabel: 'Delete & Replace Catalog',
+        destructive: true,
+        action: () => {
+          const { state: next, addedCount, deletedCount } = importProductsBatch(state, rows, {
+            replaceExisting: true,
+          });
+          setState(next);
+          setImportModalOpen(false);
+          setPendingConfirm(null);
+          showToast(
+            `Replaced catalog: deleted ${deletedCount} old ${
+              deletedCount === 1 ? 'item' : 'items'
+            }, imported ${addedCount} ${addedCount === 1 ? 'product' : 'products'}`,
+          );
+        },
+      });
+      return;
+    }
+
+    const { state: next, addedCount, updatedCount } = importProductsBatch(state, rows, {
+      replaceExisting: false,
+    });
+    setState(next);
+    setImportModalOpen(false);
+    const total = addedCount + updatedCount;
+    showToast(
+      `Imported ${total} ${total === 1 ? 'product' : 'products'}: ${addedCount} new, ${updatedCount} updated`,
+    );
+  };
+
+  const handleApplyBulkPrice = (
+    category: 'All' | ProductCategory,
+    brand: 'All' | string,
+    mode: BulkPriceMode,
+    amount: number,
+    rounding: BulkPriceRounding,
+  ) => {
+    const { state: next, updatedCount } = applyBulkPriceUpdate(
+      state,
+      category,
+      mode,
+      amount,
+      rounding,
+      brand,
+    );
+    setState(next);
+    setBulkPriceOpen(false);
+    showToast(
+      `Updated prices for ${updatedCount} ${updatedCount === 1 ? 'product' : 'products'}`,
+    );
+  };
+
   const handleDeleteProduct = (product: Product) => {
     setPendingConfirm({
       title: 'Delete product?',
@@ -198,22 +525,96 @@ export function App() {
     });
   };
 
-  // Invoice actions
+  const handleDeleteSelectedProducts = (selected: Product[]) => {
+    if (!perms.canDeleteRecords || selected.length === 0) return;
+    const count = selected.length;
+    const ids = selected.map((p) => p.id);
+    setPendingConfirm({
+      title: `Delete ${count} selected ${count === 1 ? 'product' : 'products'}?`,
+      message: `Permanently remove ${count} selected ${
+        count === 1 ? 'product' : 'products'
+      } from your inventory catalog (local storage & Cloud Sync)? Existing invoices will keep their saved line item names.`,
+      confirmLabel: `Delete ${count} ${count === 1 ? 'Product' : 'Products'}`,
+      destructive: true,
+      action: () => {
+        const { state: next, deletedCount } = deleteProductsBatch(state, ids);
+        setState(next);
+        setPendingConfirm(null);
+        showToast(
+          `Deleted ${deletedCount} ${deletedCount === 1 ? 'product' : 'products'} from inventory`,
+        );
+      },
+    });
+  };
+
+  const handleClearAllProducts = () => {
+    if (!perms.canDeleteRecords || state.products.length === 0) return;
+    const count = state.products.length;
+    setPendingConfirm({
+      title: `Clear all ${count} products?`,
+      message: `This will permanently delete all ${count} products from your inventory catalog (local storage & Cloud Sync). Existing invoices and ledgers will not be deleted.`,
+      confirmLabel: 'Clear All Products',
+      destructive: true,
+      action: () => {
+        const { state: next, deletedCount } = clearAllProducts(state);
+        setState(next);
+        setPendingConfirm(null);
+        showToast(`Cleared all ${deletedCount} products from inventory`);
+      },
+    });
+  };
+
+  const handleBulkSetTrackQuantity = (targets: Product[], trackQuantity: boolean) => {
+    if (!perms.canDeleteRecords || targets.length === 0) return;
+    const { state: next, updatedCount } = bulkSetTrackQuantity(
+      state,
+      targets.map((p) => p.id),
+      trackQuantity,
+    );
+    if (updatedCount === 0) {
+      showToast(
+        trackQuantity
+          ? 'All selected products already have Track Quantity enabled'
+          : 'All selected products already have Track Quantity turned off',
+      );
+      return;
+    }
+    setState(next);
+    showToast(
+      `Track Quantity turned ${trackQuantity ? 'ON' : 'OFF'} for ${updatedCount} ${
+        updatedCount === 1 ? 'product' : 'products'
+      }`,
+    );
+  };
+
+  // Invoice & Sales Return actions
   const handleCreateInvoice = (input: CreateInvoiceInput) => {
     try {
       const { state: next, invoice } = createInvoice(state, input);
       setState(next);
       setSelectedInvoiceId(invoice.id);
       setSalesMode('preview');
-      showToast(`Saved ${invoice.invoiceNo} and updated stock`);
+      showToast(`Saved Inv No. ${invoice.invoiceNo} and updated stock`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not save invoice.', 'error');
     }
   };
 
+  const handleUpdateInvoice = (invoiceId: string, input: CreateInvoiceInput) => {
+    try {
+      const { state: next, invoice } = updateInvoice(state, invoiceId, input);
+      setState(next);
+      setSelectedInvoiceId(invoice.id);
+      setSalesMode('preview');
+      showToast(`Updated Inv No. ${invoice.invoiceNo} and reconciled stock`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not update invoice.', 'error');
+    }
+  };
+
   const handleDeleteInvoice = (invoice: Invoice) => {
     setPendingConfirm({
-      title: `Delete ${invoice.invoiceNo}?`,
+      title: `Delete Inv No. ${invoice.invoiceNo}?`,
       message: `Deleting this invoice for ${invoice.customerName} (${formatCurrency(invoice.total)}) will automatically add its item quantities back into stock.`,
       confirmLabel: 'Delete Invoice',
       destructive: true,
@@ -222,7 +623,34 @@ export function App() {
         setSalesMode('list');
         setSelectedInvoiceId(null);
         setPendingConfirm(null);
-        showToast(`Deleted ${invoice.invoiceNo} and restored stock`);
+        showToast(`Deleted Inv No. ${invoice.invoiceNo} and restored stock`);
+      },
+    });
+  };
+
+  const handleCreateSalesReturn = (input: CreateSalesReturnInput) => {
+    try {
+      const { state: next, salesReturn } = createSalesReturn(state, input);
+      setState(next);
+      setReturnInvoice(null);
+      showToast(
+        `Saved ${salesReturn.returnNo} (${formatCurrency(salesReturn.total)}) and restocked items`,
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not save sales return.', 'error');
+    }
+  };
+
+  const handleDeleteSalesReturn = (salesReturn: SalesReturn) => {
+    setPendingConfirm({
+      title: `Delete ${salesReturn.returnNo}?`,
+      message: `Removing this credit note (${formatCurrency(salesReturn.total)}) for ${salesReturn.customerName} will reverse its stock restock.`,
+      confirmLabel: 'Delete Return',
+      destructive: true,
+      action: () => {
+        setState((prev) => deleteSalesReturn(prev, salesReturn.id));
+        setPendingConfirm(null);
+        showToast(`Removed ${salesReturn.returnNo}`);
       },
     });
   };
@@ -306,12 +734,113 @@ export function App() {
     });
   };
 
+  // Shop Expense actions
+  const handleRecordExpense = (input: ExpenseInput) => {
+    try {
+      const { state: next, expense } = recordExpense(state, input);
+      setState(next);
+      setExpenseModalOpen(false);
+      showToast(`Logged ${expense.voucherNo} (${formatCurrency(expense.amount)})`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not log expense.', 'error');
+    }
+  };
+
+  const handleDeleteExpense = (expense: Expense) => {
+    setPendingConfirm({
+      title: `Delete ${expense.voucherNo}?`,
+      message: `Remove ${expense.category} expense of ${formatCurrency(expense.amount)} from the Cash Book?`,
+      confirmLabel: 'Delete Expense',
+      destructive: true,
+      action: () => {
+        setState((prev) => deleteExpense(prev, expense.id));
+        setPendingConfirm(null);
+        showToast(`Removed ${expense.voucherNo}`);
+      },
+    });
+  };
+
+  // Post-Dated Cheque (PDC) actions
+  const handleRecordCheque = (input: ChequeInput) => {
+    try {
+      const { state: next, cheque } = recordCheque(state, input);
+      setState(next);
+      setChequeModalOpen(false);
+      setChequeDefaultPartyId(undefined);
+      showToast(
+        `Saved Pending PDC #${cheque.chequeNo} (${formatCurrency(cheque.amount)}) for ${cheque.partyName}`,
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not save cheque.', 'error');
+    }
+  };
+
+  const handleMarkChequeCleared = (cheque: Cheque) => {
+    try {
+      const { state: next, payment, alreadyCleared } = markChequeCleared(state, cheque.id);
+      if (alreadyCleared) {
+        showToast(`Cheque #${cheque.chequeNo} is already marked cleared.`);
+        return;
+      }
+      setState(next);
+      showToast(
+        `Cheque #${cheque.chequeNo} cleared · Posted ${payment?.voucherNo ?? 'Cheque'} to ledger & Cash/Bank Book`,
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not clear cheque.', 'error');
+    }
+  };
+
+  const handleMarkChequeBounced = (cheque: Cheque, reason: string) => {
+    try {
+      const { state: next } = markChequeBounced(state, cheque.id, reason);
+      setState(next);
+      showToast(`Cheque #${cheque.chequeNo} marked Bounced`, 'error');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not mark cheque bounced.', 'error');
+    }
+  };
+
+  const handleDeleteCheque = (cheque: Cheque) => {
+    if (!perms.canDeleteRecords) return;
+    setPendingConfirm({
+      title: `Delete Cheque #${cheque.chequeNo}?`,
+      message: `Remove PDC #${cheque.chequeNo} (${formatCurrency(cheque.amount)}) for ${cheque.partyName}?`,
+      confirmLabel: 'Delete Cheque',
+      destructive: true,
+      action: () => {
+        setState((prev) => deleteCheque(prev, cheque.id));
+        setPendingConfirm(null);
+        showToast(`Removed Cheque #${cheque.chequeNo}`);
+      },
+    });
+  };
+
+  // Backup restore & reset
+  const handleRestoreBackup = (restored: AppState) => {
+    setSettingsOpen(false);
+    setPendingConfirm({
+      title: 'Restore from backup file?',
+      message: `This will replace your current records with ${restored.products.length} products, ${restored.parties.length} accounts, ${restored.invoices.length} invoices, and ${restored.expenses.length} expenses from the selected backup.`,
+      confirmLabel: 'Restore Backup',
+      destructive: true,
+      action: () => {
+        setState(restored);
+        setActiveView('dashboard');
+        setSalesMode('list');
+        setSelectedInvoiceId(null);
+        setPendingConfirm(null);
+        showToast('Restored workspace from backup file');
+      },
+    });
+  };
+
   const handleResetData = () => {
     setSettingsOpen(false);
     setPendingConfirm({
       title: 'Reset sample data?',
       message:
-        'This replaces all saved products, invoices, purchases, and payments in this browser with the default H.M TRADERS sample records.',
+        'This replaces all saved products, invoices, returns, purchases, payments, and expenses with the default H.M TRADERS sample records.',
       confirmLabel: 'Reset Data',
       destructive: true,
       action: () => {
@@ -333,12 +862,27 @@ export function App() {
         company={state.company}
         lowStockCount={lowStockCount}
         theme={theme}
-        showTopNewInvoice={activeView !== 'dashboard' && !(activeView === 'sales' && salesMode === 'new')}
+        isOnline={isOnline}
+        hasPendingOfflineWrites={hasPendingOfflineWrites}
+        pwa={pwa}
+        cloudUserEmail={cloudUser?.email ?? null}
+        cloudSyncState={cloudSyncState}
+        accessMode={accessMode}
+        showTopNewInvoice={
+          activeView !== 'dashboard' &&
+          !(activeView === 'sales' && (salesMode === 'new' || salesMode === 'edit'))
+        }
+        onToggleAccessMode={handleToggleAccessMode}
         onNavigate={handleNavigate}
         onQuickNewInvoice={handleQuickNewInvoice}
         onQuickNewPurchase={() => handleQuickNewPurchase()}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenSettings={() => {
+          if (perms.canOpenSettings) setSettingsOpen(true);
+        }}
+        onOpenAiAssistant={() => setAiAssistantOpen(true)}
         onToggleTheme={handleToggleTheme}
+        onSignInCloud={handleSignInCloud}
+        onSignOutCloud={handleSignOutCloud}
       >
         {activeView === 'dashboard' && (
           <DashboardView
@@ -356,7 +900,11 @@ export function App() {
               setActiveView('inventory');
             }}
             onNavigateSales={() => handleNavigate('sales')}
-            onNavigateAccounts={() => handleNavigate('accounts')}
+            onNavigateAccounts={(tab = 'directory') => {
+              setAccountsInitialTab(tab);
+              setAccountsTabKey((k) => k + 1);
+              setActiveView('accounts');
+            }}
           />
         )}
 
@@ -364,16 +912,37 @@ export function App() {
           <InventoryView
             key={inventoryLowFilterKey}
             products={state.products}
+            suppliers={suppliers}
+            accessMode={accessMode}
             initialLowStockOnly={inventoryLowOnly}
             onAddProduct={() => {
               setEditingProduct(null);
               setProductModalOpen(true);
             }}
+            onImportProducts={() => {
+              if (!perms.canBulkUpdatePrices) return;
+              setImportModalOpen(true);
+            }}
+            onOpenBulkPrice={(cat, br) => {
+              if (!perms.canBulkUpdatePrices) return;
+              setBulkPriceCategory(cat);
+              setBulkPriceBrand(br);
+              setBulkPriceOpen(true);
+            }}
             onEditProduct={(product) => {
               setEditingProduct(product);
               setProductModalOpen(true);
             }}
-            onDeleteProduct={handleDeleteProduct}
+            onDeleteProduct={(product) => {
+              if (perms.canDeleteRecords) handleDeleteProduct(product);
+            }}
+            onDeleteSelectedProducts={(selected) => {
+              if (perms.canDeleteRecords) handleDeleteSelectedProducts(selected);
+            }}
+            onBulkSetTrackQuantity={handleBulkSetTrackQuantity}
+            onClearAllProducts={() => {
+              if (perms.canDeleteRecords) handleClearAllProducts();
+            }}
             onRestockProduct={handleQuickNewPurchase}
             onRestockAllLowStock={(lowItems) => handleQuickNewPurchase(lowItems)}
           />
@@ -384,11 +953,14 @@ export function App() {
             mode={salesMode}
             selectedInvoiceId={selectedInvoiceId}
             initialCustomerId={invoiceInitialCustomerId}
+            accessMode={accessMode}
             company={state.company}
             invoices={state.invoices}
+            salesReturns={state.salesReturns}
             customers={customers}
             products={state.products}
             onChangeMode={(mode, invoiceId = null) => {
+              if (mode === 'edit' && !perms.canEditSavedInvoice) return;
               if (mode !== 'new') setInvoiceInitialCustomerId(null);
               setSalesMode(mode);
               setSelectedInvoiceId(invoiceId);
@@ -397,8 +969,22 @@ export function App() {
               setInvoiceInitialCustomerId(null);
               handleCreateInvoice(input);
             }}
-            onDeleteInvoice={handleDeleteInvoice}
-            onEditCompany={() => setSettingsOpen(true)}
+            onUpdateInvoice={(invoiceId, input) => {
+              if (perms.canEditSavedInvoice) handleUpdateInvoice(invoiceId, input);
+            }}
+            onDeleteInvoice={(inv) => {
+              if (perms.canDeleteRecords) handleDeleteInvoice(inv);
+            }}
+            onOpenReturnModal={(inv) => setReturnInvoice(inv)}
+            onDeleteSalesReturn={(sr) => {
+              if (perms.canDeleteRecords) handleDeleteSalesReturn(sr);
+            }}
+            onEditCompany={() => {
+              if (perms.canOpenSettings) setSettingsOpen(true);
+            }}
+            onScanBillPhoto={() => setBillScanMode('sale')}
+            onOpenSendQueue={(selected) => setSendQueueInvoices(selected)}
+            onToast={showToast}
           />
         )}
 
@@ -407,6 +993,7 @@ export function App() {
             showForm={showPurchaseForm}
             formSessionKey={purchaseFormSessionKey}
             initialSupplierId={purchaseInitialSupplierId}
+            accessMode={accessMode}
             prefillProducts={prefillPurchaseProducts}
             purchases={state.purchases}
             suppliers={suppliers}
@@ -422,18 +1009,26 @@ export function App() {
               }
               setShowPurchaseForm(open);
             }}
+            onScanBillPhoto={() => setBillScanMode('purchase')}
             onCreatePurchase={handleCreatePurchase}
-            onDeletePurchase={handleDeletePurchase}
+            onDeletePurchase={(pur) => {
+              if (perms.canDeleteRecords) handleDeletePurchase(pur);
+            }}
           />
         )}
 
         {activeView === 'accounts' && (
           <AccountsView
+            key={accountsTabKey}
             company={state.company}
             parties={state.parties}
             invoices={state.invoices}
+            salesReturns={state.salesReturns}
             purchases={state.purchases}
             payments={state.payments}
+            cheques={state.cheques ?? []}
+            accessMode={accessMode}
+            initialTab={accountsInitialTab}
             onAddParty={(defaultType) => {
               setEditingParty(null);
               setPartyDefaultType(defaultType);
@@ -443,27 +1038,105 @@ export function App() {
               setEditingParty(party);
               setPartyModalOpen(true);
             }}
-            onDeleteParty={handleDeleteParty}
+            onDeleteParty={(party, cb) => {
+              if (perms.canDeleteRecords) handleDeleteParty(party, cb);
+            }}
             onOpenPaymentModal={(partyId) => {
               setPaymentInitialPartyId(partyId ?? null);
               setPaymentModalOpen(true);
             }}
-            onDeletePayment={handleDeletePayment}
+            onDeletePayment={(pay) => {
+              if (perms.canDeleteRecords) handleDeletePayment(pay);
+            }}
             onOpenInvoice={handleOpenInvoice}
             onNewInvoiceForCustomer={handleNewInvoiceForCustomer}
             onNewPurchaseForSupplier={(supplierId) => handleQuickNewPurchase(undefined, supplierId)}
+            onAddCheque={(partyId) => {
+              setChequeDefaultPartyId(partyId);
+              setChequeModalOpen(true);
+            }}
+            onMarkChequeCleared={handleMarkChequeCleared}
+            onMarkChequeBounced={handleMarkChequeBounced}
+            onDeleteCheque={handleDeleteCheque}
+            onRemindOverdue={(row) => setReminderTarget({ kind: 'overdue', row })}
+            onNotifyBouncedCheque={(cheque, party) =>
+              setReminderTarget({ kind: 'bounced_cheque', cheque, party })
+            }
+            onToast={showToast}
+          />
+        )}
+
+        {activeView === 'reports' && (
+          <ReportsView
+            state={state}
+            accessMode={accessMode}
+            onAddExpense={(defaultDate) => {
+              setExpenseDefaultDate(defaultDate);
+              setExpenseModalOpen(true);
+            }}
+            onDeleteExpense={(exp) => {
+              if (perms.canDeleteRecords) handleDeleteExpense(exp);
+            }}
+            onUpdateOpeningCash={(amount) => {
+              if (!perms.canEditOpeningCash) return;
+              setState((prev) =>
+                updateCompanyProfile(prev, {
+                  ...prev.company,
+                  openingCashBalance: amount,
+                }),
+              );
+              showToast('Updated base opening cash balance');
+            }}
+            onOpenPaymentModal={() => {
+              setPaymentInitialPartyId(null);
+              setPaymentModalOpen(true);
+            }}
           />
         )}
       </AppShell>
 
       <ProductModal
         open={productModalOpen}
+        isOnline={isOnline}
         editingProduct={editingProduct}
+        suppliers={suppliers}
+        showCostPrice={perms.canViewCostPrice}
         onClose={() => {
           setProductModalOpen(false);
           setEditingProduct(null);
         }}
         onSave={handleSaveProduct}
+      />
+
+      <ProductImportModal
+        open={importModalOpen && perms.canBulkUpdatePrices}
+        existingProducts={state.products}
+        suppliers={suppliers}
+        onClose={() => setImportModalOpen(false)}
+        onConfirmImport={handleImportProducts}
+      />
+
+      <BulkPriceModal
+        open={bulkPriceOpen}
+        products={state.products}
+        initialCategory={bulkPriceCategory}
+        initialBrand={bulkPriceBrand}
+        onClose={() => setBulkPriceOpen(false)}
+        onApply={handleApplyBulkPrice}
+      />
+
+      <SalesReturnModal
+        open={Boolean(returnInvoice)}
+        invoice={returnInvoice}
+        onClose={() => setReturnInvoice(null)}
+        onSave={handleCreateSalesReturn}
+      />
+
+      <ExpenseModal
+        open={expenseModalOpen}
+        defaultDate={expenseDefaultDate}
+        onClose={() => setExpenseModalOpen(false)}
+        onSave={handleRecordExpense}
       />
 
       <PaymentModal
@@ -487,15 +1160,88 @@ export function App() {
       />
 
       <SettingsModal
-        open={settingsOpen}
+        open={settingsOpen && perms.canOpenSettings}
         company={state.company}
+        appState={state}
+        pwa={pwa}
         onClose={() => setSettingsOpen(false)}
         onSave={(company) => {
           setState((prev) => updateCompanyProfile(prev, company));
           setSettingsOpen(false);
           showToast('Saved company settings');
         }}
+        onRestoreBackup={handleRestoreBackup}
         onRequestReset={handleResetData}
+      />
+
+      {pinModalOpen && (
+        <PinUnlockModal
+          savedPin={state.company.ownerPin}
+          onUnlock={() => {
+            setAccessMode('owner');
+            setPinModalOpen(false);
+            showToast('Unlocked Owner Mode');
+          }}
+          onClose={() => setPinModalOpen(false)}
+        />
+      )}
+
+      {chequeModalOpen && (
+        <ChequeModal
+          parties={state.parties}
+          defaultPartyId={chequeDefaultPartyId}
+          onSave={handleRecordCheque}
+          onClose={() => {
+            setChequeModalOpen(false);
+            setChequeDefaultPartyId(undefined);
+          }}
+        />
+      )}
+
+      {reminderTarget && (
+        <OverdueReminderModal
+          target={reminderTarget}
+          company={state.company}
+          onClose={() => setReminderTarget(null)}
+        />
+      )}
+
+      {sendQueueInvoices && sendQueueInvoices.length > 0 && (
+        <SendQueueModal
+          invoices={sendQueueInvoices}
+          parties={state.parties}
+          company={state.company}
+          onToast={showToast}
+          onClose={() => setSendQueueInvoices(null)}
+        />
+      )}
+
+      <BillScanModal
+        open={billScanMode !== null}
+        isOnline={isOnline}
+        mode={billScanMode ?? 'purchase'}
+        products={state.products}
+        parties={billScanMode === 'sale' ? customers : suppliers}
+        defaultTermsDays={state.company.defaultTermsDays}
+        onClose={() => setBillScanMode(null)}
+        onQuickCreateProduct={handleQuickCreateProductFromScan}
+        onPostPurchase={(input) => {
+          handleCreatePurchase(input);
+          setActiveView('purchases');
+        }}
+        onPostInvoice={(input) => {
+          handleCreateInvoice(input);
+          setActiveView('sales');
+        }}
+      />
+
+      <AiAssistantDrawer
+        open={aiAssistantOpen}
+        isOnline={isOnline}
+        state={state}
+        accessMode={accessMode}
+        onOpen={() => setAiAssistantOpen(true)}
+        onClose={() => setAiAssistantOpen(false)}
       />
 
       <ConfirmDialog
@@ -508,6 +1254,7 @@ export function App() {
         onCancel={() => setPendingConfirm(null)}
       />
 
+      <PWAUpdateBanner />
       <Toast toast={toast} onDismiss={() => setToast(null)} />
     </>
   );

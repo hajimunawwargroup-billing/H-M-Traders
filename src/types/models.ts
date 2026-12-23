@@ -1,14 +1,8 @@
-export type ViewId = 'dashboard' | 'inventory' | 'sales' | 'purchases' | 'accounts';
+export type ViewId = 'dashboard' | 'inventory' | 'sales' | 'purchases' | 'accounts' | 'reports';
 
-export type ProductCategory =
-  | 'Conduit'
-  | 'Master Conduit'
-  | 'Pipes'
-  | 'Fittings'
-  | 'Valves'
-  | 'Accessories';
+export type ProductCategory = string;
 
-export const PRODUCT_CATEGORIES: ProductCategory[] = [
+export const PRODUCT_CATEGORIES: string[] = [
   'Conduit',
   'Master Conduit',
   'Pipes',
@@ -17,9 +11,51 @@ export const PRODUCT_CATEGORIES: ProductCategory[] = [
   'Accessories',
 ];
 
+export const PRODUCT_BRANDS: string[] = [
+  'HM',
+  'SHAN',
+  'ASI',
+  'PIPELAR',
+  'SONEX',
+  'IFAN',
+  'DURA',
+  'MASTER PLAST',
+  'PIPE PLAST',
+  'KP',
+  'PP',
+  'General / Sanitary',
+];
+
 export type PartyType = 'customer' | 'supplier';
 
 export type PaymentMode = 'Cash' | 'Bank Transfer' | 'Cheque';
+
+export type AppAccessMode = 'owner' | 'staff';
+
+export type ChequeDirection = 'received' | 'issued';
+
+export type ChequeStatus = 'Pending' | 'Cleared' | 'Bounced';
+
+export type ExpenseCategory =
+  | 'Freight / Mazdoori'
+  | 'Shop Rent'
+  | 'Electricity & Utilities'
+  | 'Fuel / Transport'
+  | 'Tea & Hospitality'
+  | 'Staff Salaries'
+  | 'Maintenance'
+  | 'Miscellaneous';
+
+export const EXPENSE_CATEGORIES: ExpenseCategory[] = [
+  'Freight / Mazdoori',
+  'Shop Rent',
+  'Electricity & Utilities',
+  'Fuel / Transport',
+  'Tea & Hospitality',
+  'Staff Salaries',
+  'Maintenance',
+  'Miscellaneous',
+];
 
 export interface CompanyProfile {
   name: string;
@@ -28,6 +64,8 @@ export interface CompanyProfile {
   phones: string;
   email: string;
   defaultTermsDays: number;
+  openingCashBalance: number;
+  ownerPin: string;
   preparedByName: string;
   approvedByName: string;
   preparedByLabel: string;
@@ -36,16 +74,37 @@ export interface CompanyProfile {
   letterheadDataUrl: string | null;
 }
 
+export const PRODUCT_UNITS: string[] = [
+  'Pcs',
+  'Length',
+  'Bundle',
+  'Box',
+  'Carton',
+  'Feet',
+  'Kg',
+  'Set',
+];
+
 export interface Product {
   id: string;
+  code: string;
   sku: string;
   name: string;
   urduName: string;
+  brand?: string;
+  packing?: string;
   category: ProductCategory;
   unit: string;
   stockQty: number;
+  costPrice: number;
   rate: number;
   lowStockThreshold: number;
+  trackQuantity?: boolean;
+  defaultSaleDiscount?: number;
+  defaultPurchaseDiscount?: number;
+  preferredSupplierId?: string;
+  kgPerPcs?: number;
+  thumbnailDataUrl?: string;
   updatedAt: string;
 }
 
@@ -57,6 +116,7 @@ export interface Party {
   urduName: string;
   contactPerson?: string;
   phone: string;
+  email?: string;
   address: string;
   city: string;
   openingBalance: number;
@@ -78,6 +138,7 @@ export interface LineItem {
   discountPercent: number;
   discount: number;
   amount: number;
+  kgPerPcs?: number;
 }
 
 export interface Invoice {
@@ -98,6 +159,20 @@ export interface Invoice {
   total: number;
   totalInWords: string;
   notes: string;
+  createdAt: string;
+}
+
+export interface SalesReturn {
+  id: string;
+  returnNo: string;
+  invoiceId: string;
+  invoiceNo: string;
+  customerId: string;
+  customerName: string;
+  date: string;
+  reason: string;
+  items: LineItem[];
+  total: number;
   createdAt: string;
 }
 
@@ -131,12 +206,41 @@ export interface Payment {
   createdAt: string;
 }
 
+export interface Cheque {
+  id: string;
+  chequeNo: string;
+  bankName: string;
+  partyId: string;
+  partyType: PartyType;
+  partyName: string;
+  direction: ChequeDirection;
+  amount: number;
+  issueDate: string;
+  dueDate: string;
+  status: ChequeStatus;
+  remarks: string;
+  bounceReason?: string;
+  clearedPaymentId?: string;
+  createdAt: string;
+}
+
+export interface Expense {
+  id: string;
+  voucherNo: string;
+  date: string;
+  category: ExpenseCategory;
+  amount: number;
+  mode: PaymentMode;
+  description: string;
+  createdAt: string;
+}
+
 export interface LedgerEntry {
   id: string;
   date: string;
   refNo: string;
   description: string;
-  kind: 'opening' | 'invoice' | 'purchase' | 'payment';
+  kind: 'opening' | 'invoice' | 'return' | 'purchase' | 'payment';
   debit: number;
   credit: number;
   runningBalance: number;
@@ -148,6 +252,9 @@ export interface AppState {
   products: Product[];
   parties: Party[];
   invoices: Invoice[];
+  salesReturns: SalesReturn[];
   purchases: Purchase[];
   payments: Payment[];
+  expenses: Expense[];
+  cheques: Cheque[];
 }

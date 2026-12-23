@@ -1,4 +1,4 @@
-import type { Invoice, Party, Payment, Purchase } from '../types/models';
+import type { Invoice, Party, Payment, Purchase, SalesReturn } from '../types/models';
 import { computePartyBalance, roundMoney } from './calculations';
 
 export interface TopOrderedProduct {
@@ -26,6 +26,7 @@ export function computePartyProfileSummary(
   invoices: Invoice[],
   purchases: Purchase[],
   payments: Payment[],
+  salesReturns: SalesReturn[] = [],
 ): PartyProfileSummary {
   const isCustomer = party.type === 'customer';
   const partyDocs = isCustomer
@@ -33,7 +34,7 @@ export function computePartyProfileSummary(
     : purchases.filter((p) => p.supplierId === party.id);
   const partyPayments = payments.filter((p) => p.partyId === party.id);
 
-  const balance = computePartyBalance(party, invoices, purchases, payments);
+  const balance = computePartyBalance(party, invoices, purchases, payments, salesReturns);
   const totalBilled = roundMoney(partyDocs.reduce((sum, d) => sum + d.total, 0));
   const totalPaid = roundMoney(partyPayments.reduce((sum, p) => sum + p.amount, 0));
 

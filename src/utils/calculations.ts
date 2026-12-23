@@ -7,6 +7,7 @@ import type {
   Payment,
   Product,
   Purchase,
+  SalesReturn,
 } from '../types/models';
 
 const URDU_REGEX = /[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/;
@@ -179,7 +180,10 @@ export function createId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 }
 
-export function getStockStatus(product: Pick<Product, 'stockQty' | 'lowStockThreshold'>): 'out' | 'low' | 'ok' {
+export function getStockStatus(
+  product: Pick<Product, 'stockQty' | 'lowStockThreshold' | 'trackQuantity'>,
+): 'out' | 'low' | 'ok' {
+  if (product.trackQuantity === false) return 'ok';
   if (product.stockQty <= 0) return 'out';
   if (product.stockQty <= product.lowStockThreshold) return 'low';
   return 'ok';
@@ -190,6 +194,7 @@ export function computePartyBalance(
   invoices: Pick<Invoice, 'customerId' | 'total'>[],
   purchases: Pick<Purchase, 'supplierId' | 'total'>[],
   payments: Pick<Payment, 'partyId' | 'amount'>[],
+  salesReturns: Pick<SalesReturn, 'customerId' | 'total'>[] = [],
 ): number {
   const paid = payments
     .filter((p) => p.partyId === party.id)
@@ -199,7 +204,10 @@ export function computePartyBalance(
     const billed = invoices
       .filter((inv) => inv.customerId === party.id)
       .reduce((sum, inv) => sum + inv.total, 0);
-    return roundMoney(party.openingBalance + billed - paid);
+    const returned = salesReturns
+      .filter((sr) => sr.customerId === party.id)
+      .reduce((sum, sr) => sum + sr.total, 0);
+    return roundMoney(party.openingBalance + billed - returned - paid);
   }
 
   const bought = purchases
@@ -213,6 +221,7 @@ export function buildPartyLedger(
   invoices: Invoice[],
   purchases: Purchase[],
   payments: Payment[],
+  salesReturns: SalesReturn[] = [],
 ): LedgerEntry[] {
   const rows: Omit<LedgerEntry, 'runningBalance'>[] = [];
 
@@ -238,6 +247,17 @@ export function buildPartyLedger(
         kind: 'invoice',
         debit: inv.total,
         credit: 0,
+      });
+    }
+    for (const sr of salesReturns.filter((r) => r.customerId === party.id)) {
+      rows.push({
+        id: sr.id,
+        date: sr.date,
+        refNo: sr.returnNo,
+        description: `Sales return against Inv ${sr.invoiceNo}${sr.reason ? ` · ${sr.reason}` : ''}`,
+        kind: 'return',
+        debit: 0,
+        credit: sr.total,
       });
     }
     for (const pay of payments.filter((p) => p.partyId === party.id)) {
@@ -309,12 +329,25 @@ export interface DashboardMetrics {
 
 export function computeDashboardMetrics(state: AppState, todayIso: string): DashboardMetrics {
   const todaysInvoices = state.invoices.filter((inv) => inv.date === todayIso);
-  const todaysSales = roundMoney(todaysInvoices.reduce((sum, inv) => sum + inv.total, 0));
+  const todaysReturns = state.salesReturns.filter((sr) => sr.date === todayIso);
+  const todaysSales = roundMoney(
+    Math.max(
+      0,
+      todaysInvoices.reduce((sum, inv) => sum + inv.total, 0) -
+        todaysReturns.reduce((sum, sr) => sum + sr.total, 0),
+    ),
+  );
 
   let pendingReceivables = 0;
   let pendingPayables = 0;
   for (const party of state.parties) {
-    const balance = computePartyBalance(party, state.invoices, state.purchases, state.payments);
+    const balance = computePartyBalance(
+      party,
+      state.invoices,
+      state.purchases,
+      state.payments,
+      state.salesReturns,
+    );
     if (party.type === 'customer' && balance > 0) {
       pendingReceivables += balance;
     } else if (party.type === 'supplier' && balance > 0) {
@@ -323,7 +356,7 @@ export function computeDashboardMetrics(state: AppState, todayIso: string): Dash
   }
 
   const lowStockProducts = state.products
-    .filter((p) => p.stockQty <= p.lowStockThreshold)
+    .filter((p) => p.trackQuantity !== false && p.stockQty <= p.lowStockThreshold)
     .sort((a, b) => {
       const aOut = a.stockQty <= 0 ? 0 : 1;
       const bOut = b.stockQty <= 0 ? 0 : 1;
@@ -331,7 +364,9 @@ export function computeDashboardMetrics(state: AppState, todayIso: string): Dash
       return a.stockQty - a.lowStockThreshold - (b.stockQty - b.lowStockThreshold);
     });
 
-  const outOfStockCount = state.products.filter((p) => p.stockQty <= 0).length;
+  const outOfStockCount = state.products.filter(
+    (p) => p.trackQuantity !== false && p.stockQty <= 0,
+  ).length;
   const totalInventoryValue = roundMoney(
     state.products.reduce((sum, p) => sum + Math.max(0, p.stockQty) * p.rate, 0),
   );

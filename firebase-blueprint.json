@@ -1,0 +1,419 @@
+{
+  "entities": {
+    "Workspace": {
+      "title": "Workspace",
+      "description": "Top-level H.M TRADERS business workspace owned by an authenticated user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "companyName": { "type": "string", "maxLength": 120 },
+        "tagline": { "type": "string", "maxLength": 180 },
+        "address": { "type": "string", "maxLength": 240 },
+        "phones": { "type": "string", "maxLength": 160 },
+        "email": { "type": "string", "maxLength": 160 },
+        "defaultTermsDays": { "type": "number" },
+        "openingCashBalance": { "type": "number" },
+        "ownerPin": { "type": "string", "minLength": 4, "maxLength": 4, "pattern": "^[0-9]{4}$" },
+        "preparedByName": { "type": "string", "maxLength": 120 },
+        "approvedByName": { "type": "string", "maxLength": 120 },
+        "preparedByLabel": { "type": "string", "maxLength": 60 },
+        "approvedByLabel": { "type": "string", "maxLength": 60 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "companyName",
+        "tagline",
+        "address",
+        "phones",
+        "email",
+        "defaultTermsDays",
+        "openingCashBalance",
+        "ownerPin",
+        "preparedByName",
+        "approvedByName",
+        "preparedByLabel",
+        "approvedByLabel",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Sanitary & pipe wholesale inventory item with product code, bilingual name, cost price, and selling rate.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "maxLength": 60 },
+        "sku": { "type": "string", "maxLength": 60 },
+        "name": { "type": "string", "maxLength": 160 },
+        "urduName": { "type": "string", "maxLength": 160 },
+        "brand": { "type": "string", "maxLength": 80 },
+        "packing": { "type": "string", "maxLength": 80 },
+        "category": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "unit": { "type": "string", "maxLength": 32 },
+        "stockQty": { "type": "number" },
+        "costPrice": { "type": "number" },
+        "rate": { "type": "number" },
+        "lowStockThreshold": { "type": "number" },
+        "trackQuantity": { "type": "boolean" },
+        "defaultSaleDiscount": { "type": "number" },
+        "defaultPurchaseDiscount": { "type": "number" },
+        "preferredSupplierId": { "type": "string", "maxLength": 80 },
+        "kgPerPcs": { "type": "number" },
+        "thumbnailDataUrl": { "type": "string", "maxLength": 40000 },
+        "updatedDate": { "type": "string", "maxLength": 20 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "code",
+        "sku",
+        "name",
+        "urduName",
+        "category",
+        "unit",
+        "stockQty",
+        "costPrice",
+        "rate",
+        "lowStockThreshold",
+        "updatedDate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Party": {
+      "title": "Party",
+      "description": "Private customer or supplier account profile containing contact PII restricted strictly to workspace owner.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "accountNo": { "type": "string", "maxLength": 40 },
+        "type": { "type": "string", "enum": ["customer", "supplier"], "maxLength": 20 },
+        "name": { "type": "string", "maxLength": 160 },
+        "urduName": { "type": "string", "maxLength": 160 },
+        "contactPerson": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "email": { "type": "string", "maxLength": 160 },
+        "address": { "type": "string", "maxLength": 240 },
+        "city": { "type": "string", "maxLength": 80 },
+        "openingBalance": { "type": "number" },
+        "creditLimit": { "type": "number" },
+        "creditTermsDays": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdDate": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "accountNo",
+        "type",
+        "name",
+        "urduName",
+        "contactPerson",
+        "phone",
+        "email",
+        "address",
+        "city",
+        "openingBalance",
+        "creditLimit",
+        "creditTermsDays",
+        "notes",
+        "createdDate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Invoice": {
+      "title": "Invoice",
+      "description": "Sales invoice with bounded line items (<= 100), totals, and customer snapshot.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "invoiceNo": { "type": "string", "maxLength": 40 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerAccountNo": { "type": "string", "maxLength": 40 },
+        "customerName": { "type": "string", "maxLength": 160 },
+        "customerPhone": { "type": "string", "maxLength": 40 },
+        "customerAddress": { "type": "string", "maxLength": 240 },
+        "date": { "type": "string", "maxLength": 20 },
+        "termsDays": { "type": "number" },
+        "dueDate": { "type": "string", "maxLength": 20 },
+        "items": { "type": "array" },
+        "subTotal": { "type": "number" },
+        "totalDiscount": { "type": "number" },
+        "totalTax": { "type": "number" },
+        "total": { "type": "number" },
+        "totalInWords": { "type": "string", "maxLength": 400 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdDate": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "invoiceNo",
+        "customerId",
+        "customerAccountNo",
+        "customerName",
+        "customerPhone",
+        "customerAddress",
+        "date",
+        "termsDays",
+        "dueDate",
+        "items",
+        "subTotal",
+        "totalDiscount",
+        "totalTax",
+        "total",
+        "totalInWords",
+        "notes",
+        "createdDate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SalesReturn": {
+      "title": "SalesReturn",
+      "description": "Customer sales return / credit note restoring inventory and crediting customer account.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "returnNo": { "type": "string", "maxLength": 40 },
+        "invoiceId": { "type": "string", "maxLength": 128 },
+        "invoiceNo": { "type": "string", "maxLength": 40 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 160 },
+        "date": { "type": "string", "maxLength": 20 },
+        "reason": { "type": "string", "maxLength": 240 },
+        "items": { "type": "array" },
+        "total": { "type": "number" },
+        "createdDate": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "returnNo",
+        "invoiceId",
+        "invoiceNo",
+        "customerId",
+        "customerName",
+        "date",
+        "reason",
+        "items",
+        "total",
+        "createdDate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Purchase": {
+      "title": "Purchase",
+      "description": "Supplier purchase / stock-in bill with bounded line items (<= 100).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "billNo": { "type": "string", "maxLength": 40 },
+        "supplierId": { "type": "string", "maxLength": 128 },
+        "supplierName": { "type": "string", "maxLength": 160 },
+        "supplierRefNo": { "type": "string", "maxLength": 80 },
+        "date": { "type": "string", "maxLength": 20 },
+        "items": { "type": "array" },
+        "subTotal": { "type": "number" },
+        "totalDiscount": { "type": "number" },
+        "totalTax": { "type": "number" },
+        "total": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdDate": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "billNo",
+        "supplierId",
+        "supplierName",
+        "supplierRefNo",
+        "date",
+        "items",
+        "subTotal",
+        "totalDiscount",
+        "totalTax",
+        "total",
+        "notes",
+        "createdDate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Payment": {
+      "title": "Payment",
+      "description": "Customer receipt or supplier payment voucher.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "voucherNo": { "type": "string", "maxLength": 40 },
+        "partyId": { "type": "string", "maxLength": 128 },
+        "partyType": { "type": "string", "enum": ["customer", "supplier"], "maxLength": 20 },
+        "partyName": { "type": "string", "maxLength": 160 },
+        "date": { "type": "string", "maxLength": 20 },
+        "amount": { "type": "number" },
+        "mode": { "type": "string", "enum": ["Cash", "Bank Transfer", "Cheque"], "maxLength": 30 },
+        "reference": { "type": "string", "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdDate": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "voucherNo",
+        "partyId",
+        "partyType",
+        "partyName",
+        "date",
+        "amount",
+        "mode",
+        "reference",
+        "notes",
+        "createdDate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "Daily Cash Book (Roznamcha) shop expense record.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "voucherNo": { "type": "string", "maxLength": 40 },
+        "date": { "type": "string", "maxLength": 20 },
+        "category": {
+          "type": "string",
+          "enum": [
+            "Freight / Mazdoori",
+            "Shop Rent",
+            "Electricity & Utilities",
+            "Fuel / Transport",
+            "Tea & Hospitality",
+            "Staff Salaries",
+            "Maintenance",
+            "Miscellaneous"
+          ],
+          "maxLength": 40
+        },
+        "amount": { "type": "number" },
+        "mode": { "type": "string", "enum": ["Cash", "Bank Transfer", "Cheque"], "maxLength": 30 },
+        "description": { "type": "string", "maxLength": 240 },
+        "createdDate": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "voucherNo",
+        "date",
+        "category",
+        "amount",
+        "mode",
+        "description",
+        "createdDate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Cheque": {
+      "title": "Cheque",
+      "description": "Post-dated cheque (PDC) received from customers or issued to suppliers.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chequeNo": { "type": "string", "maxLength": 60 },
+        "bankName": { "type": "string", "maxLength": 120 },
+        "partyId": { "type": "string", "maxLength": 128 },
+        "partyType": { "type": "string", "enum": ["customer", "supplier"], "maxLength": 20 },
+        "partyName": { "type": "string", "maxLength": 160 },
+        "direction": { "type": "string", "enum": ["received", "issued"], "maxLength": 20 },
+        "amount": { "type": "number" },
+        "issueDate": { "type": "string", "maxLength": 20 },
+        "dueDate": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["Pending", "Cleared", "Bounced"], "maxLength": 20 },
+        "remarks": { "type": "string", "maxLength": 400 },
+        "bounceReason": { "type": "string", "maxLength": 240 },
+        "clearedPaymentId": { "type": "string", "maxLength": 128 },
+        "createdDate": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "chequeNo",
+        "bankName",
+        "partyId",
+        "partyType",
+        "partyName",
+        "direction",
+        "amount",
+        "issueDate",
+        "dueDate",
+        "status",
+        "remarks",
+        "bounceReason",
+        "clearedPaymentId",
+        "createdDate",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/Workspace" },
+      "description": "User-owned H.M TRADERS business workspace settings, owner PIN, and cash book opening balance."
+    },
+    "/workspaces/{workspaceId}/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Inventory products belonging to the workspace."
+    },
+    "/workspaces/{workspaceId}/parties/{partyId}": {
+      "schema": { "$ref": "#/entities/Party" },
+      "description": "Customer and supplier profiles (owner-only PII isolation)."
+    },
+    "/workspaces/{workspaceId}/invoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/Invoice" },
+      "description": "Sales invoices belonging to the workspace."
+    },
+    "/workspaces/{workspaceId}/salesReturns/{returnId}": {
+      "schema": { "$ref": "#/entities/SalesReturn" },
+      "description": "Customer sales returns / credit notes belonging to the workspace."
+    },
+    "/workspaces/{workspaceId}/purchases/{purchaseId}": {
+      "schema": { "$ref": "#/entities/Purchase" },
+      "description": "Supplier purchase bills belonging to the workspace."
+    },
+    "/workspaces/{workspaceId}/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/Payment" },
+      "description": "Customer receipts and supplier payments belonging to the workspace."
+    },
+    "/workspaces/{workspaceId}/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/Expense" },
+      "description": "Daily shop expenses for the Cash Book (Roznamcha)."
+    },
+    "/workspaces/{workspaceId}/cheques/{chequeId}": {
+      "schema": { "$ref": "#/entities/Cheque" },
+      "description": "Post-dated cheques (PDC) received from customers or issued to suppliers."
+    }
+  }
+}

@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { ArrowRight, FilePlus2, PackagePlus, Plus } from 'lucide-react';
+import { ArrowRight, ClockAlert, FilePlus2, Landmark, PackagePlus, Plus } from 'lucide-react';
 import type { AppState, Invoice, Product } from '../types/models';
 import {
   computeDashboardMetrics,
@@ -8,6 +8,11 @@ import {
   getStockStatus,
   getTodayIso,
 } from '../utils/calculations';
+import {
+  AGING_BUCKET_META,
+  computeOverdueAging,
+  getUpcomingDueCheques,
+} from '../utils/aging';
 import { UrduText } from './UrduText';
 
 interface DashboardViewProps {
@@ -18,7 +23,7 @@ interface DashboardViewProps {
   onOpenInvoice: (invoice: Invoice) => void;
   onNavigateInventory: (filterLow?: boolean) => void;
   onNavigateSales: () => void;
-  onNavigateAccounts: () => void;
+  onNavigateAccounts: (tab?: 'directory' | 'overdue' | 'cheques') => void;
 }
 
 export function DashboardView({
@@ -33,6 +38,21 @@ export function DashboardView({
 }: DashboardViewProps) {
   const todayIso = getTodayIso();
   const metrics = useMemo(() => computeDashboardMetrics(state, todayIso), [state, todayIso]);
+  const agingSummary = useMemo(
+    () =>
+      computeOverdueAging(
+        state.parties,
+        state.invoices,
+        state.salesReturns,
+        state.payments,
+        todayIso,
+      ),
+    [state.parties, state.invoices, state.salesReturns, state.payments, todayIso],
+  );
+  const upcomingCheques = useMemo(
+    () => getUpcomingDueCheques(state.cheques ?? [], todayIso, 3),
+    [state.cheques, todayIso],
+  );
   const recentInvoices = state.invoices.slice(0, 6);
 
   return (
@@ -99,7 +119,7 @@ export function DashboardView({
 
           <button
             type="button"
-            onClick={onNavigateAccounts}
+            onClick={() => onNavigateAccounts('directory')}
             className="group flex flex-col justify-between bg-white p-6 text-left transition-colors hover:bg-slate-50/80 focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-blue-700 dark:bg-slate-900 dark:hover:bg-slate-800/70"
           >
             <span className="text-sm font-medium text-slate-600 dark:text-slate-400">
@@ -153,6 +173,131 @@ export function DashboardView({
             </span>
           </button>
         </div>
+      </section>
+
+      {/* Operational Alerts: Overdue Receivables Aging + Upcoming PDC Cheques */}
+      <section className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+        {/* Compact Overdue Receivables Summary Card */}
+        <div
+          className={`flex flex-col justify-between rounded-lg border bg-white p-5 dark:bg-slate-900 ${
+            upcomingCheques.length > 0 ? 'lg:col-span-7' : 'lg:col-span-12'
+          } ${
+            agingSummary.overdueCustomerCount > 0
+              ? 'border-rose-200 dark:border-rose-900/70'
+              : 'border-slate-200 dark:border-slate-800'
+          }`}
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-400">
+                <ClockAlert className="h-4 w-4" aria-hidden="true" />
+              </div>
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Overdue Receivables (Aging)
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                  {agingSummary.overdueCustomerCount > 0
+                    ? `${agingSummary.overdueCustomerCount} ${agingSummary.overdueCustomerCount === 1 ? 'customer has' : 'customers have'} invoices past due date`
+                    : 'No customer invoices are currently past their due date'}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-3">
+              <span className="font-mono text-lg font-bold text-rose-700 tabular-nums dark:text-rose-400">
+                {formatCurrency(agingSummary.totalOverdue)}
+              </span>
+              <button
+                type="button"
+                onClick={() => onNavigateAccounts('overdue')}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap"
+              >
+                Open Aging
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+
+          <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+            {AGING_BUCKET_META.map((bucket) => (
+              <button
+                key={bucket.id}
+                type="button"
+                onClick={() => onNavigateAccounts('overdue')}
+                className="rounded-md border border-slate-200 bg-slate-50/70 px-3 py-2 text-left transition-colors hover:border-slate-300 hover:bg-slate-100/70 dark:border-slate-800 dark:bg-slate-800/50 dark:hover:border-slate-700"
+              >
+                <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  {bucket.shortLabel}
+                </div>
+                <div className="mt-0.5 font-mono text-xs font-bold text-slate-900 tabular-nums dark:text-slate-100">
+                  {formatCurrency(agingSummary.bucketTotals[bucket.id])}
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Upcoming Post-Dated Cheques Due Alert (Today - Next 3 Days) */}
+        {upcomingCheques.length > 0 && (
+          <div className="flex flex-col justify-between rounded-lg border border-amber-300 bg-amber-50/60 p-5 dark:border-amber-800/70 dark:bg-amber-950/25 lg:col-span-5">
+            <div>
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-start gap-2.5">
+                  <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-300">
+                    <Landmark className="h-4 w-4" aria-hidden="true" />
+                  </div>
+                  <div>
+                    <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      Cheques Due for Clearing ({upcomingCheques.length})
+                    </h2>
+                    <p className="mt-0.5 text-xs text-amber-900/80 dark:text-amber-300/90">
+                      Pending PDCs due today or within 3 days
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigateAccounts('cheques')}
+                  className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-50 dark:border-amber-700 dark:bg-slate-900 dark:text-amber-300 whitespace-nowrap"
+                >
+                  Manage
+                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
+
+              <ul className="mt-3 space-y-2">
+                {upcomingCheques.slice(0, 3).map(({ cheque, daysUntilDue }) => (
+                  <li
+                    key={cheque.id}
+                    className="flex items-center justify-between gap-2 rounded-md border border-amber-200/80 bg-white px-3 py-2 text-xs dark:border-amber-900/60 dark:bg-slate-900/90"
+                  >
+                    <div className="min-w-0">
+                      <span className="font-semibold text-slate-900 dark:text-slate-100">
+                        {cheque.partyName}
+                      </span>
+                      <span className="ml-1.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                        #{cheque.chequeNo} · {cheque.bankName}
+                      </span>
+                    </div>
+                    <div className="shrink-0 text-right">
+                      <div className="font-mono font-semibold text-slate-900 tabular-nums dark:text-slate-100">
+                        {formatCurrency(cheque.amount)}
+                      </div>
+                      <div className="text-[11px] font-medium text-amber-800 dark:text-amber-400">
+                        {daysUntilDue < 0
+                          ? `${Math.abs(daysUntilDue)}d past due`
+                          : daysUntilDue === 0
+                          ? 'Due Today'
+                          : `In ${daysUntilDue}d`}
+                      </div>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        )}
       </section>
 
       {/* Two-Column Activity: Recent Invoices + Low Stock Watchlist */}

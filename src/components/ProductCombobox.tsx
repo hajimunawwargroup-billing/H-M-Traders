@@ -19,7 +19,7 @@ export function ProductCombobox({
   selectedProductId,
   valueText,
   ariaLabel,
-  placeholder = 'Search item (English or Urdu)...',
+  placeholder = 'Search by brand, code, name, or Urdu...',
   inputRef,
   onSelect,
   onCustomTextChange,
@@ -51,9 +51,12 @@ export function ProductCombobox({
     if (!q) return products;
     return products.filter(
       (p) =>
+        (p.brand || '').toLowerCase().includes(q) ||
+        (p.code || '').toLowerCase().includes(q) ||
+        p.sku.toLowerCase().includes(q) ||
         p.name.toLowerCase().includes(q) ||
         p.urduName.toLowerCase().includes(q) ||
-        p.sku.toLowerCase().includes(q) ||
+        (p.packing || '').toLowerCase().includes(q) ||
         p.category.toLowerCase().includes(q),
     );
   }, [products, query]);
@@ -146,6 +149,7 @@ export function ProductCombobox({
               const status = getStockStatus(product);
               const isSelected = product.id === selectedProductId;
               const isActive = index === activeIndex;
+              const displayCode = product.code || product.sku;
               return (
                 <li key={product.id} role="option" aria-selected={isSelected}>
                   <button
@@ -161,10 +165,35 @@ export function ProductCombobox({
                         : 'bg-white hover:bg-slate-50 dark:bg-slate-900 dark:hover:bg-slate-800/70'
                     }`}
                   >
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate font-medium text-slate-900 dark:text-slate-100">
-                        {product.name}
-                      </div>
+                    <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                      {product.thumbnailDataUrl && (
+                        <img
+                          src={product.thumbnailDataUrl}
+                          alt={product.name}
+                          className="mt-0.5 h-7 w-7 shrink-0 rounded border border-slate-200 bg-white object-cover dark:border-slate-700"
+                        />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {displayCode && (
+                            <span className="shrink-0 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                              {displayCode}
+                            </span>
+                          )}
+                          {product.brand && (
+                            <span className="shrink-0 rounded border border-blue-200 bg-blue-50/80 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-blue-800 dark:border-blue-800/80 dark:bg-blue-950/60 dark:text-blue-300">
+                              {product.brand}
+                            </span>
+                          )}
+                          <span
+                            dir={containsUrdu(product.name) ? 'rtl' : 'ltr'}
+                            className={`truncate font-medium text-slate-900 dark:text-slate-100 ${
+                              containsUrdu(product.name) ? 'font-urdu' : ''
+                            }`}
+                          >
+                            {product.name}
+                          </span>
+                        </div>
                       {product.urduName && (
                         <div
                           dir="rtl"
@@ -174,19 +203,21 @@ export function ProductCombobox({
                           {product.urduName}
                         </div>
                       )}
-                      <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                        {product.category} ·{' '}
-                        <span
-                          className={
-                            status === 'out'
-                              ? 'font-medium text-red-700 dark:text-red-400'
-                              : status === 'low'
-                              ? 'font-medium text-amber-700 dark:text-amber-400'
-                              : 'text-slate-600 dark:text-slate-300'
-                          }
-                        >
-                          Stock: {product.stockQty} {product.unit}
-                        </span>
+                        <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                          {product.category}
+                          {product.packing ? ` · ${product.packing}` : ''} ·{' '}
+                          <span
+                            className={
+                              status === 'out'
+                                ? 'font-medium text-red-700 dark:text-red-400'
+                                : status === 'low'
+                                ? 'font-medium text-amber-700 dark:text-amber-400'
+                                : 'text-slate-600 dark:text-slate-300'
+                            }
+                          >
+                            Stock: {product.stockQty} {product.unit}
+                          </span>
+                        </div>
                       </div>
                     </div>
                     <div className="shrink-0 font-mono text-xs font-medium text-slate-800 tabular-nums dark:text-slate-200">

@@ -1,43 +1,171 @@
-import { useEffect, useState } from 'react';
-import { ArrowLeft, MessageCircle, Printer, Settings, Trash2 } from 'lucide-react';
-import type { CompanyProfile, Invoice } from '../types/models';
-import { formatFixedAmount, formatInvoiceDate } from '../utils/calculations';
+import { useEffect, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  Download,
+  FileSpreadsheet,
+  Loader2,
+  Mail,
+  MessageCircle,
+  Pencil,
+  Printer,
+  RotateCcw,
+  Send,
+  Settings,
+  Trash2,
+  Truck,
+} from 'lucide-react';
+import type { AppAccessMode, CompanyProfile, Invoice, Product } from '../types/models';
+import { DEFAULT_LOGO_PATH } from '../store/seedData';
+import { getRolePermissions } from '../utils/accessControl';
+import { formatFixedAmount, formatInvoiceDate, roundMoney } from '../utils/calculations';
+import {
+  buildInvoiceEmailUrl,
+  openExternalLinkSafely,
+  sendInvoiceToCustomer,
+} from '../utils/customerSend';
+import { buildSingleInvoiceWorkbook, downloadWorkbook } from '../utils/excelExport';
+import {
+  buildPdfFilename,
+  downloadElementAsA4Pdf,
+  generateInvoicePdfFile,
+  triggerBlobDownload,
+} from '../utils/pdfExport';
+import { calculateShipmentWeight, formatWeightKg } from '../utils/wholesaleProduct';
 import { BrandLogo } from './BrandLogo';
 import { WhatsAppShareModal } from './WhatsAppShareModal';
 
 interface InvoicePrintViewProps {
   invoice: Invoice;
   company: CompanyProfile;
+  products?: Product[];
+  customerEmail?: string;
+  accessMode?: AppAccessMode;
   onBack: () => void;
+  onEditInvoice: (invoice: Invoice) => void;
+  onRecordReturn: (invoice: Invoice) => void;
   onEditCompany: () => void;
   onDelete: (invoice: Invoice) => void;
+  onToast?: (message: string, tone?: 'success' | 'error') => void;
 }
+
+type PrintDocMode = 'invoice' | 'challan';
 
 export function InvoicePrintView({
   invoice,
   company,
+  products = [],
+  customerEmail = '',
+  accessMode = 'owner',
   onBack,
+  onEditInvoice,
+  onRecordReturn,
   onEditCompany,
   onDelete,
+  onToast,
 }: InvoicePrintViewProps) {
+  const perms = getRolePermissions(accessMode);
+  const sheetRef = useRef<HTMLElement>(null);
   const [letterheadError, setLetterheadError] = useState(false);
   const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [docMode, setDocMode] = useState<PrintDocMode>('invoice');
+  const [vehicleDriver, setVehicleDriver] = useState('');
+  const [biltyNo, setBiltyNo] = useState('');
+  const [pdfBusy, setPdfBusy] = useState(false);
+  const [sendBusy, setSendBusy] = useState(false);
 
   useEffect(() => {
     setLetterheadError(false);
   }, [company.letterheadDataUrl]);
+
+  const handleDownloadPdf = async () => {
+    if (!sheetRef.current) return;
+    setPdfBusy(true);
+    try {
+      const filename = buildPdfFilename(
+        docMode === 'challan' ? 'challan' : 'invoice',
+        invoice.invoiceNo,
+        invoice.customerName,
+      );
+      await downloadElementAsA4Pdf(sheetRef.current, filename);
+      onToast?.(`Saved ${filename}`);
+    } catch (err) {
+      onToast?.(
+        err instanceof Error ? err.message : 'Could not generate PDF file.',
+        'error',
+      );
+    } finally {
+      setPdfBusy(false);
+    }
+  };
+
+  const handleDownloadExcel = () => {
+    const wb = buildSingleInvoiceWorkbook(invoice, company);
+    const filename = buildPdfFilename('invoice', invoice.invoiceNo, invoice.customerName).replace(
+      /\.pdf$/i,
+      '.xlsx',
+    );
+    downloadWorkbook(wb, filename);
+    onToast?.(`Saved ${filename}`);
+  };
+
+  const handleSendToCustomer = async () => {
+    setSendBusy(true);
+    try {
+      const result = await sendInvoiceToCustomer(
+        invoice,
+        company,
+        docMode === 'invoice' ? sheetRef.current : null,
+      );
+      if (result.method === 'desktop_whatsapp') {
+        onToast?.('PDF downloaded — attach it in the opened WhatsApp chat');
+      } else if (result.method === 'native_share') {
+        onToast?.(`Shared Invoice #${invoice.invoiceNo} PDF`);
+      }
+    } catch (err) {
+      onToast?.(
+        err instanceof Error ? err.message : 'Could not prepare invoice PDF.',
+        'error',
+      );
+    } finally {
+      setSendBusy(false);
+    }
+  };
+
+  const handleSendEmail = async () => {
+    if (!customerEmail.trim()) return;
+    setSendBusy(true);
+    try {
+      const { blob, filename } = await generateInvoicePdfFile(
+        invoice,
+        company,
+        docMode === 'invoice' ? sheetRef.current : null,
+      );
+      triggerBlobDownload(blob, filename);
+      openExternalLinkSafely(buildInvoiceEmailUrl(customerEmail, invoice, company), false);
+      onToast?.(`PDF downloaded & email draft opened for ${customerEmail}`);
+    } catch (err) {
+      onToast?.(
+        err instanceof Error ? err.message : 'Could not prepare email attachment.',
+        'error',
+      );
+    } finally {
+      setSendBusy(false);
+    }
+  };
 
   const handlePrint = () => {
     window.print();
   };
 
   const showLetterhead = Boolean(company.letterheadDataUrl) && !letterheadError;
+  const totalQuantity = roundMoney(invoice.items.reduce((sum, item) => sum + item.quantity, 0));
+  const shipmentWeight = calculateShipmentWeight(invoice.items, products);
 
   return (
     <div className="space-y-5">
       {/* Screen Action Bar */}
-      <div className="no-print flex flex-col gap-3 border-b border-slate-200 pb-4 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800">
-        <div className="flex items-center gap-3">
+      <div className="no-print flex flex-col gap-3 border-b border-slate-200 pb-4 lg:flex-row lg:items-center lg:justify-between dark:border-slate-800">
+        <div className="flex flex-wrap items-center gap-3">
           <button
             type="button"
             onClick={onBack}
@@ -46,67 +174,201 @@ export function InvoicePrintView({
             <ArrowLeft className="h-4 w-4" aria-hidden="true" />
             All Invoices
           </button>
-          <span className="font-mono text-sm font-medium text-slate-600 dark:text-slate-400">
-            Inv No. {invoice.invoiceNo}
-          </span>
+
+          <div
+            className="inline-flex rounded-md border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-800 dark:bg-slate-900"
+            role="group"
+            aria-label="Document print mode"
+          >
+            <button
+              type="button"
+              onClick={() => setDocMode('invoice')}
+              className={`rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                docMode === 'invoice'
+                  ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+              }`}
+            >
+              Sales Invoice
+            </button>
+            <button
+              type="button"
+              onClick={() => setDocMode('challan')}
+              className={`inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                docMode === 'challan'
+                  ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+              }`}
+            >
+              <Truck className="h-3.5 w-3.5" aria-hidden="true" />
+              Gate Pass (Challan)
+            </button>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {perms.canEditSavedInvoice && (
+            <button
+              type="button"
+              onClick={() => onEditInvoice(invoice)}
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+              Edit Invoice
+            </button>
+          )}
           <button
             type="button"
-            onClick={onEditCompany}
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+            onClick={() => onRecordReturn(invoice)}
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
           >
-            <Settings className="h-4 w-4" aria-hidden="true" />
-            Edit Header / Signatures
+            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+            Record Return
+          </button>
+          {perms.canOpenSettings && (
+            <button
+              type="button"
+              onClick={onEditCompany}
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              <Settings className="h-3.5 w-3.5" aria-hidden="true" />
+              Header
+            </button>
+          )}
+          {perms.canDeleteRecords && (
+            <button
+              type="button"
+              onClick={() => onDelete(invoice)}
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-red-700 hover:bg-red-50 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-red-400 dark:hover:bg-red-950/50"
+            >
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              Delete
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleDownloadExcel}
+            className="inline-flex items-center gap-1.5 rounded-md border border-emerald-300 bg-emerald-50/70 px-3 py-2 text-xs font-medium text-emerald-800 hover:bg-emerald-100 whitespace-nowrap dark:border-emerald-800/80 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-950"
+          >
+            <FileSpreadsheet className="h-3.5 w-3.5" aria-hidden="true" />
+            Download Excel (.xlsx)
           </button>
           <button
             type="button"
-            onClick={() => onDelete(invoice)}
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-red-700 hover:bg-red-50 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-red-400 dark:hover:bg-red-950/50"
+            disabled={pdfBusy}
+            onClick={handleDownloadPdf}
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-60 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
           >
-            <Trash2 className="h-4 w-4" aria-hidden="true" />
-            Delete
+            {pdfBusy ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            Download PDF
+          </button>
+          {customerEmail.trim() && (
+            <button
+              type="button"
+              disabled={sendBusy}
+              onClick={handleSendEmail}
+              className="inline-flex items-center gap-1.5 rounded-md border border-sky-300 bg-sky-50 px-3 py-2 text-xs font-semibold text-sky-800 hover:bg-sky-100 disabled:opacity-60 whitespace-nowrap dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-300"
+            >
+              <Mail className="h-3.5 w-3.5" aria-hidden="true" />
+              Send via Email
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={sendBusy}
+            onClick={handleSendToCustomer}
+            className="inline-flex items-center gap-1.5 rounded-md bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-60 whitespace-nowrap dark:bg-emerald-600 dark:hover:bg-emerald-500"
+          >
+            {sendBusy ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Send className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            Send to Customer
           </button>
           <button
             type="button"
             onClick={() => setShareModalOpen(true)}
-            className="inline-flex items-center gap-2 rounded-md bg-emerald-700 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-800 whitespace-nowrap dark:bg-emerald-600 dark:hover:bg-emerald-500"
+            title="Edit WhatsApp text before sending"
+            className="inline-flex items-center gap-1.5 rounded-md border border-emerald-300 bg-white px-2.5 py-2 text-xs font-medium text-emerald-700 hover:bg-emerald-50 whitespace-nowrap dark:border-emerald-800 dark:bg-slate-900 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
           >
-            <MessageCircle className="h-4 w-4" aria-hidden="true" />
-            Share on WhatsApp
+            <MessageCircle className="h-3.5 w-3.5" aria-hidden="true" />
+            WhatsApp
           </button>
           <button
             type="button"
             onClick={handlePrint}
-            className="inline-flex items-center gap-2 rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white hover:bg-blue-800 whitespace-nowrap dark:bg-blue-600 dark:hover:bg-blue-500"
+            className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-4 py-2 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap dark:bg-blue-600 dark:hover:bg-blue-500"
           >
-            <Printer className="h-4 w-4" aria-hidden="true" />
-            Print / Save as PDF
+            <Printer className="h-3.5 w-3.5" aria-hidden="true" />
+            {docMode === 'challan' ? 'Print Gate Pass' : 'Print'}
           </button>
         </div>
       </div>
 
-      {/* Exact A4 Printable Invoice Sheet matching H.M TRADERS format */}
+      {/* Optional Gate Pass dispatch details bar (screen-only inputs printed onto Challan) */}
+      {docMode === 'challan' && (
+        <div className="no-print mx-auto flex max-w-[820px] flex-wrap items-center gap-4 rounded-lg border border-slate-200 bg-white px-4 py-3 text-xs dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex flex-1 min-w-[200px] items-center gap-2">
+            <label htmlFor="dc-vehicle" className="font-medium text-slate-600 whitespace-nowrap dark:text-slate-400">
+              Vehicle / Driver:
+            </label>
+            <input
+              id="dc-vehicle"
+              type="text"
+              value={vehicleDriver}
+              onChange={(e) => setVehicleDriver(e.target.value)}
+              placeholder="e.g. Loader #LEK-4421 (Imran)"
+              className="w-full rounded border border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+            />
+          </div>
+          <div className="flex flex-1 min-w-[180px] items-center gap-2">
+            <label htmlFor="dc-bilty" className="font-medium text-slate-600 whitespace-nowrap dark:text-slate-400">
+              Bilty / Gate Ref:
+            </label>
+            <input
+              id="dc-bilty"
+              type="text"
+              value={biltyNo}
+              onChange={(e) => setBiltyNo(e.target.value)}
+              placeholder="Optional"
+              className="w-full rounded border border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Exact A4 Printable Sheet (Always Pure White Paper & Black Ink) */}
       <article
-        aria-label={`Invoice ${invoice.invoiceNo}`}
+        ref={sheetRef}
+        aria-label={
+          docMode === 'challan'
+            ? `Delivery Challan DC-${invoice.invoiceNo}`
+            : `Invoice ${invoice.invoiceNo}`
+        }
         className="print-sheet mx-auto flex min-h-[1080px] max-w-[820px] flex-col rounded-sm border border-slate-300 bg-white px-8 py-6 text-black shadow-xs sm:px-10 sm:py-7 dark:border-slate-700"
       >
-        {/* Top Letterhead Banner */}
+        {/* Top Official Full-Width Letterhead Banner */}
         <header className="w-full">
           {showLetterhead ? (
-            <img
-              src={company.letterheadDataUrl!}
-              alt={`${company.name} — ${company.tagline}`}
-              referrerPolicy="no-referrer"
-              onError={() => setLetterheadError(true)}
-              className="block h-auto w-full object-contain"
-            />
+            <div className="w-full overflow-hidden">
+              <img
+                src={company.letterheadDataUrl!}
+                alt={`${company.name} — ${company.tagline}`}
+                referrerPolicy="no-referrer"
+                onError={() => setLetterheadError(true)}
+                className="block h-auto w-full object-contain"
+              />
+            </div>
           ) : (
             <div className="border-b-[3px] border-black pb-3">
               <div className="flex items-center justify-between gap-4">
                 <div className="flex items-center gap-3">
-                  <BrandLogo logoDataUrl={company.logoDataUrl} size="lg" />
+                  <BrandLogo logoDataUrl={company.logoDataUrl || DEFAULT_LOGO_PATH} size="lg" />
                   <div>
                     <div className="text-xs text-black">{company.address}</div>
                     <div className="font-mono text-xs text-black">{company.phones}</div>
@@ -122,175 +384,335 @@ export function InvoicePrintView({
           )}
         </header>
 
-        {/* Invoice Title, Customer Name, and Right-Aligned Meta Fields */}
-        <section className="mt-7 flex flex-col gap-4 sm:flex-row sm:items-start">
-          <div className="sm:w-[64%]">
-            <h2 className="text-[22px] font-normal leading-tight text-black">Invoice</h2>
-            <p className="mt-1.5 text-[13px] font-bold text-black">{invoice.customerName}</p>
-          </div>
+        {docMode === 'invoice' ? (
+          <>
+            {/* Invoice Title, Customer Name, and Right-Aligned Meta Fields */}
+            <section className="mt-7 flex flex-col gap-4 sm:flex-row sm:items-start">
+              <div className="sm:w-[64%]">
+                <h2 className="text-[22px] font-normal leading-tight text-black">Invoice</h2>
+                <p className="mt-1.5 text-[13px] font-bold text-black">{invoice.customerName}</p>
+              </div>
 
-          <div className="space-y-0.5 text-[13px] leading-[1.45] text-black sm:w-[36%] sm:pt-6">
-            <div>
-              <span className="font-bold">Inv No.</span>{' '}
-              <span className="tabular-nums">{invoice.invoiceNo}</span>
-            </div>
-            <div>
-              <span className="font-bold">Date</span>{' '}
-              <span className="tabular-nums">{formatInvoiceDate(invoice.date)}</span>
-            </div>
-            <div>
-              <span className="font-bold">Term Days</span>{' '}
-              <span className="tabular-nums">{invoice.termsDays}</span>
-            </div>
-            <div>
-              <span className="font-bold">Due Date</span>{' '}
-              <span className="tabular-nums">{formatInvoiceDate(invoice.dueDate)}</span>
-            </div>
-            <div>
-              <span className="font-bold">Account No</span>{' '}
-              <span className="tabular-nums">{invoice.customerAccountNo || '—'}</span>
-            </div>
-          </div>
-        </section>
+              <div className="space-y-0.5 text-[13px] leading-[1.45] text-black sm:w-[36%] sm:pt-6">
+                <div>
+                  <span className="font-bold">Inv No.</span>{' '}
+                  <span className="tabular-nums">{invoice.invoiceNo}</span>
+                </div>
+                <div>
+                  <span className="font-bold">Date</span>{' '}
+                  <span className="tabular-nums">{formatInvoiceDate(invoice.date)}</span>
+                </div>
+                <div>
+                  <span className="font-bold">Term Days</span>{' '}
+                  <span className="tabular-nums">{invoice.termsDays}</span>
+                </div>
+                <div>
+                  <span className="font-bold">Due Date</span>{' '}
+                  <span className="tabular-nums">{formatInvoiceDate(invoice.dueDate)}</span>
+                </div>
+                <div>
+                  <span className="font-bold">Account No</span>{' '}
+                  <span className="tabular-nums">{invoice.customerAccountNo || '—'}</span>
+                </div>
+              </div>
+            </section>
 
-        {/* Exact Grid-Bordered Line Items Table */}
-        <section className="mt-4 overflow-x-auto">
-          <table className="w-full min-w-[580px] border-collapse border border-black text-[13px] text-black">
-            <thead>
-              <tr className="bg-white text-black">
-                <th className="w-[7.5%] border border-black px-2 py-1.5 text-left font-bold whitespace-nowrap">
-                  SrNo
-                </th>
-                <th className="w-[36.5%] border border-black px-2 py-1.5 text-left font-bold">
-                  Product Name
-                </th>
-                <th className="w-[12%] border border-black px-2 py-1.5 text-right font-bold whitespace-nowrap">
-                  Quantity
-                </th>
-                <th className="w-[10%] border border-black px-2 py-1.5 text-right font-bold whitespace-nowrap">
-                  Rate
-                </th>
-                <th className="w-[9%] border border-black px-2 py-1.5 text-right font-bold whitespace-nowrap">
-                  Dis %
-                </th>
-                <th className="w-[11.5%] border border-black px-2 py-1.5 text-right font-bold whitespace-nowrap">
-                  Discount
-                </th>
-                <th className="w-[13.5%] border border-black px-2 py-1.5 text-right font-bold whitespace-nowrap">
-                  Amount
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {invoice.items.map((item, idx) => {
-                const showUrduInline =
-                  Boolean(item.urduName) && !item.productName.includes(item.urduName);
-                return (
-                  <tr key={item.id}>
-                    <td className="border border-black px-2 py-1.5 text-left tabular-nums">
-                      {idx + 1}
+            {/* Exact Grid-Bordered Line Items Table */}
+            <section className="mt-4 overflow-x-auto">
+              <table className="w-full min-w-[580px] border-collapse border border-black text-[13px] text-black">
+                <thead>
+                  <tr className="bg-white text-black">
+                    <th className="w-[7.5%] border border-black px-2 py-1.5 text-left font-bold whitespace-nowrap">
+                      SrNo
+                    </th>
+                    <th className="w-[36.5%] border border-black px-2 py-1.5 text-left font-bold">
+                      Product Name
+                    </th>
+                    <th className="w-[12%] border border-black px-2 py-1.5 text-right font-bold whitespace-nowrap">
+                      Quantity
+                    </th>
+                    <th className="w-[10%] border border-black px-2 py-1.5 text-right font-bold whitespace-nowrap">
+                      Rate
+                    </th>
+                    <th className="w-[9%] border border-black px-2 py-1.5 text-right font-bold whitespace-nowrap">
+                      Dis %
+                    </th>
+                    <th className="w-[11.5%] border border-black px-2 py-1.5 text-right font-bold whitespace-nowrap">
+                      Discount
+                    </th>
+                    <th className="w-[13.5%] border border-black px-2 py-1.5 text-right font-bold whitespace-nowrap">
+                      Amount
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {invoice.items.map((item, idx) => {
+                    const showUrduInline =
+                      Boolean(item.urduName) && !item.productName.includes(item.urduName);
+                    return (
+                      <tr key={item.id}>
+                        <td className="border border-black px-2 py-1.5 text-left tabular-nums">
+                          {idx + 1}
+                        </td>
+                        <td className="border border-black px-2 py-1.5 text-left">
+                          <span>{item.productName}</span>
+                          {showUrduInline && (
+                            <>
+                              {' '}
+                              <span dir="rtl" lang="ur" className="inline-block leading-tight">
+                                {item.urduName}
+                              </span>
+                            </>
+                          )}
+                        </td>
+                        <td className="border border-black px-2 py-1.5 text-right tabular-nums whitespace-nowrap">
+                          {item.quantity}
+                          {item.unit ? (
+                            <span className="ml-1 text-[11px] font-normal text-slate-700">
+                              {item.unit}
+                            </span>
+                          ) : null}
+                        </td>
+                        <td className="border border-black px-2 py-1.5 text-right tabular-nums">
+                          {item.rate}
+                        </td>
+                        <td className="border border-black px-2 py-1.5 text-right tabular-nums">
+                          {item.discountPercent > 0 ? `${item.discountPercent}%` : ''}
+                        </td>
+                        <td className="border border-black px-2 py-1.5 text-right tabular-nums">
+                          {formatFixedAmount(item.discount)}
+                        </td>
+                        <td className="border border-black px-2 py-1.5 text-right tabular-nums">
+                          {formatFixedAmount(item.amount)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </section>
+
+            {/* Sub Total, Total & Total in Words */}
+            <section className="print-break-inside-avoid mt-5">
+              <div className="ml-auto w-full sm:w-[68%]">
+                <div className="grid grid-cols-[1fr_auto] items-baseline gap-6 pb-1.5 text-[13px] text-black">
+                  <span className="pr-6 text-right">Sub Total:</span>
+                  <span className="min-w-[115px] text-right tabular-nums">
+                    {formatFixedAmount(invoice.subTotal)}
+                  </span>
+                </div>
+
+                {invoice.totalDiscount > 0 && (
+                  <div className="grid grid-cols-[1fr_auto] items-baseline gap-6 pb-1.5 text-[13px] text-black">
+                    <span className="pr-6 text-right">Discount:</span>
+                    <span className="min-w-[115px] text-right tabular-nums">
+                      -{formatFixedAmount(invoice.totalDiscount)}
+                    </span>
+                  </div>
+                )}
+
+                <div className="border-t border-slate-400" />
+
+                <div className="grid grid-cols-[1fr_auto] items-baseline gap-6 py-1.5 text-[17px] font-bold text-black">
+                  <span className="pr-6 text-right">Total:</span>
+                  <span className="min-w-[115px] text-right tabular-nums whitespace-nowrap">
+                    Rs. {formatFixedAmount(invoice.total)}
+                  </span>
+                </div>
+
+                <div className="border-t border-slate-400" />
+              </div>
+
+              <p className="mt-2 text-[13px] leading-relaxed text-black">
+                <span className="mr-2 font-bold">Total in Words</span>
+                <span>{invoice.totalInWords}</span>
+              </p>
+
+              {invoice.notes && (
+                <p className="mt-2 text-[12px] text-slate-700">
+                  <span className="mr-1.5 font-semibold text-black">Remarks:</span>
+                  {invoice.notes}
+                </p>
+              )}
+            </section>
+
+            {/* Signature Lines */}
+            <section className="print-break-inside-avoid mt-16">
+              <div className="grid grid-cols-2 gap-10">
+                <div>
+                  <div className="min-h-[22px] pb-1 text-center text-[13px] font-bold uppercase tracking-wide text-black">
+                    {company.preparedByName}
+                  </div>
+                  <div className="border-t border-black pt-1 text-center text-[13px] font-bold text-black">
+                    {company.preparedByLabel}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="min-h-[22px] pb-1 text-center text-[13px] font-bold uppercase tracking-wide text-black">
+                    {company.approvedByName}
+                  </div>
+                  <div className="border-t border-black pt-1 text-center text-[13px] font-bold text-black">
+                    {company.approvedByLabel}
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-8 border-t border-black" />
+            </section>
+          </>
+        ) : (
+          <>
+            {/* PRICE-FREE DELIVERY CHALLAN / GATE PASS */}
+            <section className="mt-7 flex flex-col gap-4 sm:flex-row sm:items-start">
+              <div className="sm:w-[62%]">
+                <h2 className="text-[22px] font-semibold leading-tight text-black">
+                  Delivery Challan / Gate Pass
+                </h2>
+                <p className="mt-1.5 text-[13px] font-bold text-black">{invoice.customerName}</p>
+                {invoice.customerAddress && (
+                  <p className="text-[12px] text-black">{invoice.customerAddress}</p>
+                )}
+                {invoice.customerPhone && (
+                  <p className="text-[12px] text-black">Ph: {invoice.customerPhone}</p>
+                )}
+              </div>
+
+              <div className="space-y-0.5 text-[13px] leading-[1.45] text-black sm:w-[38%] sm:pt-5">
+                <div>
+                  <span className="font-bold">Challan No.</span>{' '}
+                  <span className="tabular-nums">DC-{invoice.invoiceNo}</span>
+                </div>
+                <div>
+                  <span className="font-bold">Ref Inv No.</span>{' '}
+                  <span className="tabular-nums">{invoice.invoiceNo}</span>
+                </div>
+                <div>
+                  <span className="font-bold">Date</span>{' '}
+                  <span className="tabular-nums">{formatInvoiceDate(invoice.date)}</span>
+                </div>
+                {vehicleDriver && (
+                  <div>
+                    <span className="font-bold">Vehicle / Driver</span> {vehicleDriver}
+                  </div>
+                )}
+                {biltyNo && (
+                  <div>
+                    <span className="font-bold">Bilty / Ref</span> {biltyNo}
+                  </div>
+                )}
+              </div>
+            </section>
+
+            <section className="mt-5 overflow-x-auto">
+              <table className="w-full min-w-[540px] border-collapse border border-black text-[13px] text-black">
+                <thead>
+                  <tr className="bg-white text-black">
+                    <th className="w-[10%] border border-black px-2 py-1.5 text-left font-bold whitespace-nowrap">
+                      SrNo
+                    </th>
+                    <th className="w-[58%] border border-black px-2 py-1.5 text-left font-bold">
+                      Product Name (Dispatch Item)
+                    </th>
+                    <th className="w-[14%] border border-black px-2 py-1.5 text-center font-bold whitespace-nowrap">
+                      Unit
+                    </th>
+                    <th className="w-[18%] border border-black px-2 py-1.5 text-right font-bold whitespace-nowrap">
+                      Quantity
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {invoice.items.map((item, idx) => {
+                    const showUrduInline =
+                      Boolean(item.urduName) && !item.productName.includes(item.urduName);
+                    return (
+                      <tr key={item.id}>
+                        <td className="border border-black px-2 py-1.5 text-left tabular-nums">
+                          {idx + 1}
+                        </td>
+                        <td className="border border-black px-2 py-1.5 text-left">
+                          <span>{item.productName}</span>
+                          {showUrduInline && (
+                            <>
+                              {' '}
+                              <span dir="rtl" lang="ur" className="inline-block leading-tight">
+                                {item.urduName}
+                              </span>
+                            </>
+                          )}
+                        </td>
+                        <td className="border border-black px-2 py-1.5 text-center">
+                          {item.unit}
+                        </td>
+                        <td className="border border-black px-2 py-1.5 text-right font-semibold tabular-nums">
+                          {item.quantity}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  <tr className="font-bold">
+                    <td colSpan={3} className="border border-black px-2 py-2 text-right">
+                      Total Dispatched Quantity ({invoice.items.length} line items)
                     </td>
-                    <td className="border border-black px-2 py-1.5 text-left">
-                      <span>{item.productName}</span>
-                      {showUrduInline && (
-                        <>
-                          {' '}
-                          <span dir="rtl" lang="ur" className="inline-block leading-tight">
-                            {item.urduName}
-                          </span>
-                        </>
-                      )}
-                    </td>
-                    <td className="border border-black px-2 py-1.5 text-right tabular-nums">
-                      {item.quantity}
-                    </td>
-                    <td className="border border-black px-2 py-1.5 text-right tabular-nums">
-                      {item.rate}
-                    </td>
-                    <td className="border border-black px-2 py-1.5 text-right tabular-nums">
-                      {item.discountPercent > 0 ? `${item.discountPercent}%` : ''}
-                    </td>
-                    <td className="border border-black px-2 py-1.5 text-right tabular-nums">
-                      {formatFixedAmount(item.discount)}
-                    </td>
-                    <td className="border border-black px-2 py-1.5 text-right tabular-nums">
-                      {formatFixedAmount(item.amount)}
+                    <td className="border border-black px-2 py-2 text-right tabular-nums">
+                      {totalQuantity}
                     </td>
                   </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </section>
+                  {shipmentWeight.hasWeight && (
+                    <tr data-testid="challan-total-weight" className="bg-slate-50 font-bold">
+                      <td colSpan={3} className="border border-black px-2 py-2 text-right">
+                        Estimated Shipment Weight (Loader / Vehicle Dispatch)
+                      </td>
+                      <td className="border border-black px-2 py-2 text-right tabular-nums whitespace-nowrap">
+                        Total Weight: {formatWeightKg(shipmentWeight.totalWeightKg)}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </section>
 
-        {/* Sub Total, Total & Total in Words matching exact PDF spacing & rules */}
-        <section className="print-break-inside-avoid mt-5">
-          <div className="ml-auto w-full sm:w-[68%]">
-            <div className="grid grid-cols-[1fr_auto] items-baseline gap-6 pb-1.5 text-[13px] text-black">
-              <span className="text-right pr-6">Sub Total:</span>
-              <span className="min-w-[115px] text-right tabular-nums">
-                {formatFixedAmount(invoice.subTotal)}
-              </span>
-            </div>
-
-            {invoice.totalDiscount > 0 && (
-              <div className="grid grid-cols-[1fr_auto] items-baseline gap-6 pb-1.5 text-[13px] text-black">
-                <span className="text-right pr-6">Discount:</span>
-                <span className="min-w-[115px] text-right tabular-nums">
-                  -{formatFixedAmount(invoice.totalDiscount)}
-                </span>
-              </div>
+            {invoice.notes && (
+              <p className="mt-4 text-[12px] text-black">
+                <span className="mr-1.5 font-bold">Dispatch Remarks:</span>
+                {invoice.notes}
+              </p>
             )}
 
-            <div className="border-t border-slate-400" />
-
-            <div className="grid grid-cols-[1fr_auto] items-baseline gap-6 py-1.5 text-[17px] font-bold text-black">
-              <span className="text-right pr-6">Total:</span>
-              <span className="min-w-[115px] text-right tabular-nums whitespace-nowrap">
-                Rs. {formatFixedAmount(invoice.total)}
-              </span>
-            </div>
-
-            <div className="border-t border-slate-400" />
-          </div>
-
-          <p className="mt-2 text-[13px] leading-relaxed text-black">
-            <span className="font-bold mr-2">Total in Words</span>
-            <span>{invoice.totalInWords}</span>
-          </p>
-
-          {invoice.notes && (
-            <p className="mt-2 text-[12px] text-slate-700">
-              <span className="font-semibold text-black mr-1.5">Remarks:</span>
-              {invoice.notes}
+            <p className="mt-3 text-[11px] text-slate-700">
+              Note: Goods dispatched without prices for godown verification &amp; gate clearance.
+              Please inspect quantity and condition at the time of delivery.
             </p>
-          )}
-        </section>
 
-        {/* Signature Lines matching exact PDF layout */}
-        <section className="print-break-inside-avoid mt-16">
-          <div className="grid grid-cols-2 gap-10">
-            <div>
-              <div className="min-h-[22px] pb-1 text-center text-[13px] font-bold uppercase tracking-wide text-black">
-                {company.preparedByName}
+            {/* 3-Column Gate Pass Signatures */}
+            <section className="print-break-inside-avoid mt-16">
+              <div className="grid grid-cols-3 gap-8">
+                <div>
+                  <div className="min-h-[22px] pb-1 text-center text-[12px] font-bold uppercase text-black">
+                    {company.preparedByName}
+                  </div>
+                  <div className="border-t border-black pt-1 text-center text-[12px] font-bold text-black">
+                    {company.preparedByLabel}
+                  </div>
+                </div>
+                <div>
+                  <div className="min-h-[22px] pb-1" />
+                  <div className="border-t border-black pt-1 text-center text-[12px] font-bold text-black">
+                    Gate / Godown Incharge
+                  </div>
+                </div>
+                <div>
+                  <div className="min-h-[22px] pb-1" />
+                  <div className="border-t border-black pt-1 text-center text-[12px] font-bold text-black">
+                    Received By (Driver / Buyer)
+                  </div>
+                </div>
               </div>
-              <div className="border-t border-black pt-1 text-center text-[13px] font-bold text-black">
-                {company.preparedByLabel}
-              </div>
-            </div>
-
-            <div>
-              <div className="min-h-[22px] pb-1 text-center text-[13px] font-bold uppercase tracking-wide text-black">
-                {company.approvedByName}
-              </div>
-              <div className="border-t border-black pt-1 text-center text-[13px] font-bold text-black">
-                {company.approvedByLabel}
-              </div>
-            </div>
-          </div>
-
-          <div className="mt-8 border-t border-black" />
-        </section>
+              <div className="mt-8 border-t border-black" />
+            </section>
+          </>
+        )}
 
         {/* Bottom-right Page 1 footer */}
         <footer className="mt-auto pt-12 text-right text-[12px] text-black">

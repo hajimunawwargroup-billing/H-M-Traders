@@ -24,6 +24,7 @@ export function PartyModal({
   const [urduName, setUrduName] = useState('');
   const [contactPerson, setContactPerson] = useState('');
   const [phone, setPhone] = useState('');
+  const [email, setEmail] = useState('');
   const [address, setAddress] = useState('');
   const [city, setCity] = useState('Gujranwala');
   const [openingBalance, setOpeningBalance] = useState('0');
@@ -41,6 +42,7 @@ export function PartyModal({
       setUrduName(editingParty.urduName);
       setContactPerson(editingParty.contactPerson ?? '');
       setPhone(editingParty.phone);
+      setEmail(editingParty.email ?? '');
       setAddress(editingParty.address);
       setCity(editingParty.city);
       setOpeningBalance(String(editingParty.openingBalance));
@@ -54,6 +56,7 @@ export function PartyModal({
       setUrduName('');
       setContactPerson('');
       setPhone('');
+      setEmail('');
       setAddress('');
       setCity('Gujranwala');
       setOpeningBalance('0');
@@ -104,6 +107,7 @@ export function PartyModal({
       urduName,
       contactPerson,
       phone,
+      email,
       address,
       city,
       openingBalance: parsedOpening,
@@ -274,6 +278,23 @@ export function PartyModal({
                 className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700/15 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-500 dark:focus:ring-blue-500/20"
               />
             </div>
+          </div>
+
+          <div>
+            <label
+              htmlFor="party-email"
+              className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-slate-300"
+            >
+              Email Address (Optional — for direct PDF email)
+            </label>
+            <input
+              id="party-email"
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="e.g. accounts@customer.pk"
+              className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700/15 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-blue-500 dark:focus:ring-blue-500/20"
+            />
           </div>
 
           <div>

@@ -1,41 +1,91 @@
 import { useMemo, useState } from 'react';
-import { Eye, FilePlus2, Search, Trash2 } from 'lucide-react';
-import type { CompanyProfile, Invoice, Party, Product } from '../types/models';
+import {
+  Download,
+  Eye,
+  FilePlus2,
+  FileSpreadsheet,
+  Loader2,
+  Pencil,
+  RotateCcw,
+  ScanLine,
+  Search,
+  Send,
+  Trash2,
+} from 'lucide-react';
+import type {
+  AppAccessMode,
+  CompanyProfile,
+  Invoice,
+  Party,
+  Product,
+  SalesReturn,
+} from '../types/models';
 import type { CreateInvoiceInput } from '../store/stateActions';
+import { getRolePermissions } from '../utils/accessControl';
 import { formatCurrency, formatDisplayDate, getNextNumber } from '../utils/calculations';
+import {
+  getSelectedInvoices,
+  sendInvoiceToCustomer,
+  toggleSelectAllIds,
+  toggleSelectionId,
+} from '../utils/customerSend';
+import { buildSalesWorkbook, downloadWorkbook } from '../utils/excelExport';
+import { buildInvoicesCsv, triggerFileDownload } from '../utils/exportBackup';
+import { downloadCombinedInvoicesPdf } from '../utils/pdfExport';
 import { InvoiceBuilder } from './InvoiceBuilder';
 import { InvoicePrintView } from './InvoicePrintView';
 
-export type SalesSubView = 'list' | 'new' | 'preview';
+export type SalesSubView = 'list' | 'new' | 'edit' | 'preview';
 
 interface SalesViewProps {
   mode: SalesSubView;
   selectedInvoiceId: string | null;
   initialCustomerId?: string | null;
+  accessMode?: AppAccessMode;
   company: CompanyProfile;
   invoices: Invoice[];
+  salesReturns: SalesReturn[];
   customers: Party[];
   products: Product[];
   onChangeMode: (mode: SalesSubView, invoiceId?: string | null) => void;
   onCreateInvoice: (input: CreateInvoiceInput) => void;
+  onUpdateInvoice: (invoiceId: string, input: CreateInvoiceInput) => void;
   onDeleteInvoice: (invoice: Invoice) => void;
+  onOpenReturnModal: (invoice: Invoice) => void;
+  onDeleteSalesReturn: (salesReturn: SalesReturn) => void;
   onEditCompany: () => void;
+  onScanBillPhoto?: () => void;
+  onOpenSendQueue?: (selectedInvoices: Invoice[]) => void;
+  onToast?: (message: string, tone?: 'success' | 'error') => void;
 }
 
 export function SalesView({
   mode,
   selectedInvoiceId,
   initialCustomerId,
+  accessMode = 'owner',
   company,
   invoices,
+  salesReturns,
   customers,
   products,
   onChangeMode,
   onCreateInvoice,
+  onUpdateInvoice,
   onDeleteInvoice,
+  onOpenReturnModal,
+  onDeleteSalesReturn,
   onEditCompany,
+  onScanBillPhoto,
+  onOpenSendQueue,
+  onToast,
 }: SalesViewProps) {
+  const perms = getRolePermissions(accessMode);
   const [search, setSearch] = useState('');
+  const [listTab, setListTab] = useState<'invoices' | 'returns'>('invoices');
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bulkPdfBusy, setBulkPdfBusy] = useState(false);
+  const [sendingRowId, setSendingRowId] = useState<string | null>(null);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -51,37 +101,125 @@ export function SalesView({
     );
   }, [invoices, search]);
 
+  const filteredReturns = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return salesReturns;
+    return salesReturns.filter(
+      (sr) =>
+        sr.returnNo.toLowerCase().includes(q) ||
+        sr.invoiceNo.toLowerCase().includes(q) ||
+        sr.customerName.toLowerCase().includes(q) ||
+        sr.reason.toLowerCase().includes(q),
+    );
+  }, [salesReturns, search]);
+
   const selectedInvoice = invoices.find((inv) => inv.id === selectedInvoiceId) ?? null;
 
   if (mode === 'new') {
     const nextNo = getNextNumber('', invoices.map((i) => i.invoiceNo), 11);
     return (
       <InvoiceBuilder
-        key={initialCustomerId ?? 'default'}
+        key={initialCustomerId ?? 'new-default'}
         company={company}
         customers={customers}
         products={products}
+        invoices={invoices}
         nextInvoiceNo={nextNo}
         initialCustomerId={initialCustomerId}
+        onScanBillPhoto={onScanBillPhoto}
         onCancel={() => onChangeMode('list', null)}
         onSave={onCreateInvoice}
       />
     );
   }
 
-  if (mode === 'preview' && selectedInvoice) {
+  if (mode === 'edit' && selectedInvoice && perms.canEditSavedInvoice) {
+    return (
+      <InvoiceBuilder
+        key={`edit-${selectedInvoice.id}`}
+        company={company}
+        customers={customers}
+        products={products}
+        invoices={invoices}
+        nextInvoiceNo={selectedInvoice.invoiceNo}
+        editingInvoice={selectedInvoice}
+        onCancel={() => onChangeMode('preview', selectedInvoice.id)}
+        onSave={(input) => onUpdateInvoice(selectedInvoice.id, input)}
+      />
+    );
+  }
+
+  if ((mode === 'preview' || mode === 'edit') && selectedInvoice) {
+    const customerRecord = customers.find((c) => c.id === selectedInvoice.customerId);
     return (
       <InvoicePrintView
         invoice={selectedInvoice}
         company={company}
+        products={products}
+        customerEmail={customerRecord?.email ?? ''}
+        accessMode={accessMode}
         onBack={() => onChangeMode('list', null)}
+        onEditInvoice={(inv) => onChangeMode('edit', inv.id)}
+        onRecordReturn={onOpenReturnModal}
         onEditCompany={onEditCompany}
         onDelete={onDeleteInvoice}
+        onToast={onToast}
       />
     );
   }
 
   const totalBilled = filtered.reduce((sum, inv) => sum + inv.total, 0);
+  const totalReturned = filteredReturns.reduce((sum, sr) => sum + sr.total, 0);
+  const visibleIds = filtered.map((inv) => inv.id);
+  const selectedInvoices = getSelectedInvoices(invoices, selectedIds);
+  const allVisibleSelected =
+    visibleIds.length > 0 && visibleIds.every((id) => selectedIds.includes(id));
+
+  const handleBulkDownloadPdfs = async () => {
+    const targetList = selectedInvoices.length > 0 ? selectedInvoices : filtered;
+    if (targetList.length === 0) return;
+    setBulkPdfBusy(true);
+    try {
+      const filename = await downloadCombinedInvoicesPdf(
+        targetList,
+        company,
+        selectedInvoices.length > 0 ? 'Selected' : 'Filtered',
+      );
+      onToast?.(`Saved combined PDF: ${filename}`);
+    } catch (err) {
+      onToast?.(
+        err instanceof Error ? err.message : 'Could not export bulk PDF.',
+        'error',
+      );
+    } finally {
+      setBulkPdfBusy(false);
+    }
+  };
+
+  const handleQuickSendRow = async (inv: Invoice) => {
+    setSendingRowId(inv.id);
+    try {
+      const party = customers.find((c) => c.id === inv.customerId);
+      const result = await sendInvoiceToCustomer(
+        inv,
+        company,
+        null,
+        party?.phone || inv.customerPhone,
+      );
+      if (result.method === 'desktop_whatsapp') {
+        onToast?.('PDF downloaded — attach it in the opened WhatsApp chat');
+      } else if (result.method === 'native_share') {
+        onToast?.(`Shared Invoice #${inv.invoiceNo} PDF`);
+      }
+    } catch (err) {
+      onToast?.(
+        err instanceof Error ? err.message : 'Could not prepare invoice PDF.',
+        'error',
+      );
+    } finally {
+      setSendingRowId(null);
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -95,115 +233,371 @@ export function SalesView({
             <span className="font-mono font-medium text-slate-900 tabular-nums dark:text-slate-100">
               {formatCurrency(totalBilled)}
             </span>
+            {salesReturns.length > 0 && (
+              <>
+                {' · '}Returns{' '}
+                <span className="font-mono font-medium text-amber-700 tabular-nums dark:text-amber-400">
+                  {formatCurrency(totalReturned)}
+                </span>
+              </>
+            )}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => onChangeMode('new', null)}
-          className="inline-flex items-center justify-center gap-2 rounded-md bg-blue-700 px-4 py-2.5 text-sm font-medium text-white hover:bg-blue-800 whitespace-nowrap dark:bg-blue-600 dark:hover:bg-blue-500"
-        >
-          <FilePlus2 className="h-4 w-4" aria-hidden="true" />
-          New Invoice
-        </button>
-      </div>
 
-      <div className="relative max-w-sm">
-        <Search
-          className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400 dark:text-slate-500"
-          aria-hidden="true"
-        />
-        <input
-          type="search"
-          data-global-search="true"
-          aria-label="Search invoices"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search invoice no., customer, or item..."
-          className="w-full rounded-md border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700/15 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-blue-500 dark:focus:ring-blue-500/20"
-        />
-      </div>
-
-      <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-        {filtered.length === 0 ? (
-          <div className="px-6 py-14 text-center">
-            <p className="text-sm text-slate-600 dark:text-slate-400">No invoices found.</p>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              const wb = buildSalesWorkbook(filtered, company);
+              downloadWorkbook(wb, 'hm-traders-sales-invoices.xlsx');
+              onToast?.('Saved hm-traders-sales-invoices.xlsx');
+            }}
+            className="inline-flex items-center justify-center gap-1.5 rounded-md border border-emerald-300 bg-emerald-50/70 px-3.5 py-2.5 text-sm font-medium text-emerald-800 hover:bg-emerald-100 whitespace-nowrap dark:border-emerald-800/80 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-950"
+          >
+            <FileSpreadsheet className="h-4 w-4" aria-hidden="true" />
+            Export Excel (.xlsx)
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const csv = buildInvoicesCsv(filtered);
+              triggerFileDownload('hm-traders-invoices.csv', csv, 'text/csv;charset=utf-8');
+            }}
+            className="inline-flex items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-medium text-slate-800 hover:bg-slate-50 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            <Download className="h-4 w-4 text-slate-500 dark:text-slate-400" aria-hidden="true" />
+            Export CSV
+          </button>
+          {onScanBillPhoto && (
             <button
               type="button"
-              onClick={() => onChangeMode('new', null)}
-              className="mt-3 rounded-md bg-slate-900 px-3.5 py-2 text-sm font-medium text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white"
+              onClick={onScanBillPhoto}
+              data-testid="sales-scan-bill-btn"
+              className="inline-flex items-center justify-center gap-1.5 rounded-md border border-blue-300 bg-blue-50/75 px-3.5 py-2.5 text-sm font-medium text-blue-800 hover:bg-blue-100/75 whitespace-nowrap dark:border-blue-800/80 dark:bg-blue-950/50 dark:text-blue-300 dark:hover:bg-blue-950"
             >
-              Create Invoice
+              <ScanLine className="h-4 w-4" aria-hidden="true" />
+              Scan Bill Photo
             </button>
-          </div>
-        ) : (
-          <table className="w-full min-w-[700px] border-collapse text-left text-sm">
-            <thead>
-              <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-600 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-400">
-                <th className="px-4 py-3 font-medium">Invoice No.</th>
-                <th className="px-4 py-3 font-medium">Customer</th>
-                <th className="px-4 py-3 font-medium">Date</th>
-                <th className="px-4 py-3 font-medium">Due Date</th>
-                <th className="px-4 py-3 text-right font-medium">Items</th>
-                <th className="px-4 py-3 text-right font-medium">Total</th>
-                <th className="px-4 py-3 text-right font-medium">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {filtered.map((inv) => (
-                <tr
-                  key={inv.id}
-                  className="transition-colors hover:bg-slate-50/70 dark:hover:bg-slate-800/50"
-                >
-                  <td className="px-4 py-3 font-mono text-xs font-medium tabular-nums">
-                    <button
-                      type="button"
-                      onClick={() => onChangeMode('preview', inv.id)}
-                      className="text-blue-700 hover:underline dark:text-blue-400"
-                    >
-                      {inv.invoiceNo}
-                    </button>
-                  </td>
-                  <td className="px-4 py-3 font-medium text-slate-900 dark:text-slate-100">
-                    {inv.customerName}
-                  </td>
-                  <td className="px-4 py-3 text-xs text-slate-600 whitespace-nowrap dark:text-slate-400">
-                    {formatDisplayDate(inv.date)}
-                  </td>
-                  <td className="px-4 py-3 text-xs text-slate-600 whitespace-nowrap dark:text-slate-400">
-                    {formatDisplayDate(inv.dueDate)}
-                  </td>
-                  <td className="px-4 py-3 text-right font-mono text-xs text-slate-600 tabular-nums dark:text-slate-400">
-                    {inv.items.length}
-                  </td>
-                  <td className="px-4 py-3 text-right font-mono font-medium text-slate-900 tabular-nums whitespace-nowrap dark:text-slate-100">
-                    {formatCurrency(inv.total)}
-                  </td>
-                  <td className="px-4 py-3 text-right whitespace-nowrap">
-                    <div className="inline-flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => onChangeMode('preview', inv.id)}
-                        aria-label={`View and print ${inv.invoiceNo}`}
-                        className="rounded p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
-                      >
-                        <Eye className="h-4 w-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onDeleteInvoice(inv)}
-                        aria-label={`Delete ${inv.invoiceNo}`}
-                        className="rounded p-1.5 text-slate-500 hover:bg-red-50 hover:text-red-700 dark:text-slate-400 dark:hover:bg-red-950/60 dark:hover:text-red-400"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
+          )}
+          <button
+            type="button"
+            onClick={() => onChangeMode('new', null)}
+            className="inline-flex items-center justify-center gap-2 rounded-md bg-blue-700 px-4 py-2.5 text-sm font-medium text-white hover:bg-blue-800 whitespace-nowrap dark:bg-blue-600 dark:hover:bg-blue-500"
+          >
+            <FilePlus2 className="h-4 w-4" aria-hidden="true" />
+            New Invoice
+          </button>
+        </div>
       </div>
+
+      {/* Search & Invoices/Returns Switcher */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="relative w-full sm:max-w-sm">
+          <Search
+            className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400 dark:text-slate-500"
+            aria-hidden="true"
+          />
+          <input
+            type="search"
+            data-global-search="true"
+            aria-label="Search invoices and returns"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search invoice no., customer, or item..."
+            className="w-full rounded-md border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700/15 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-blue-500 dark:focus:ring-blue-500/20"
+          />
+        </div>
+
+        <div
+          className="inline-flex rounded-md border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-800 dark:bg-slate-900"
+          role="tablist"
+          aria-label="Sales records view"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={listTab === 'invoices'}
+            onClick={() => setListTab('invoices')}
+            className={`rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+              listTab === 'invoices'
+                ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
+                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+            }`}
+          >
+            Sales Invoices ({invoices.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={listTab === 'returns'}
+            onClick={() => setListTab('returns')}
+            className={`rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+              listTab === 'returns'
+                ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-800 dark:text-slate-100'
+                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+            }`}
+          >
+            Sales Returns ({salesReturns.length})
+          </button>
+        </div>
+      </div>
+
+      {listTab === 'invoices' ? (
+        <div className="space-y-3">
+          {selectedInvoices.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-blue-200 bg-blue-50/75 px-4 py-2.5 text-xs dark:border-blue-900/70 dark:bg-blue-950/40">
+              <div className="font-semibold text-blue-900 dark:text-blue-200">
+                {selectedInvoices.length}{' '}
+                {selectedInvoices.length === 1 ? 'invoice' : 'invoices'} selected
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={bulkPdfBusy}
+                  onClick={handleBulkDownloadPdfs}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                >
+                  {bulkPdfBusy ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  Bulk Download PDFs
+                </button>
+                {onOpenSendQueue && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenSendQueue(selectedInvoices)}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-emerald-700 px-3 py-1.5 font-semibold text-white hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500"
+                  >
+                    <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                    Send Selected ({selectedInvoices.length})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSelectedIds([])}
+                  className="rounded-md px-2 py-1.5 font-medium text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+            {filtered.length === 0 ? (
+              <div className="px-6 py-14 text-center">
+                <p className="text-sm text-slate-600 dark:text-slate-400">No invoices found.</p>
+                <button
+                  type="button"
+                  onClick={() => onChangeMode('new', null)}
+                  className="mt-3 rounded-md bg-slate-900 px-3.5 py-2 text-sm font-medium text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white"
+                >
+                  Create Invoice
+                </button>
+              </div>
+            ) : (
+              <table className="w-full min-w-[820px] border-collapse text-left text-sm">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-600 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-400">
+                    <th className="w-10 px-3 py-3 text-center">
+                      <input
+                        type="checkbox"
+                        aria-label="Select all visible invoices"
+                        checked={allVisibleSelected}
+                        onChange={() =>
+                          setSelectedIds((prev) => toggleSelectAllIds(prev, visibleIds))
+                        }
+                        className="h-4 w-4 rounded border-slate-300 accent-blue-700"
+                      />
+                    </th>
+                    <th className="px-4 py-3 font-medium">Invoice No.</th>
+                    <th className="px-4 py-3 font-medium">Customer</th>
+                    <th className="px-4 py-3 font-medium">Date</th>
+                    <th className="px-4 py-3 font-medium">Due Date</th>
+                    <th className="px-4 py-3 text-right font-medium">Items</th>
+                    <th className="px-4 py-3 text-right font-medium">Total</th>
+                    <th className="px-4 py-3 text-right font-medium">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {filtered.map((inv) => {
+                    const isChecked = selectedIds.includes(inv.id);
+                    const isRowSending = sendingRowId === inv.id;
+                    return (
+                      <tr
+                        key={inv.id}
+                        className={`transition-colors hover:bg-slate-50/70 dark:hover:bg-slate-800/50 ${
+                          isChecked ? 'bg-blue-50/40 dark:bg-blue-950/20' : ''
+                        }`}
+                      >
+                        <td className="px-3 py-3 text-center">
+                          <input
+                            type="checkbox"
+                            aria-label={`Select invoice ${inv.invoiceNo}`}
+                            checked={isChecked}
+                            onChange={() =>
+                              setSelectedIds((prev) => toggleSelectionId(prev, inv.id))
+                            }
+                            className="h-4 w-4 rounded border-slate-300 accent-blue-700"
+                          />
+                        </td>
+                        <td className="px-4 py-3 font-mono text-xs font-medium tabular-nums">
+                          <button
+                            type="button"
+                            onClick={() => onChangeMode('preview', inv.id)}
+                            className="text-blue-700 hover:underline dark:text-blue-400"
+                          >
+                            {inv.invoiceNo}
+                          </button>
+                        </td>
+                        <td className="px-4 py-3 font-medium text-slate-900 dark:text-slate-100">
+                          {inv.customerName}
+                        </td>
+                        <td className="px-4 py-3 text-xs text-slate-600 whitespace-nowrap dark:text-slate-400">
+                          {formatDisplayDate(inv.date)}
+                        </td>
+                        <td className="px-4 py-3 text-xs text-slate-600 whitespace-nowrap dark:text-slate-400">
+                          {formatDisplayDate(inv.dueDate)}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono text-xs text-slate-600 tabular-nums dark:text-slate-400">
+                          {inv.items.length}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono font-medium text-slate-900 tabular-nums whitespace-nowrap dark:text-slate-100">
+                          {formatCurrency(inv.total)}
+                        </td>
+                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={isRowSending}
+                              onClick={() => handleQuickSendRow(inv)}
+                              aria-label={`Send invoice ${inv.invoiceNo} to customer`}
+                              title="Send to Customer (PDF + WhatsApp)"
+                              className="inline-flex items-center gap-1 rounded-md bg-emerald-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-60 dark:bg-emerald-600 dark:hover:bg-emerald-500"
+                            >
+                              {isRowSending ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <Send className="h-3.5 w-3.5" />
+                              )}
+                              <span>Send</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onChangeMode('preview', inv.id)}
+                              aria-label={`View and print ${inv.invoiceNo}`}
+                              title="Preview / Gate Pass"
+                              className="rounded p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+                            >
+                              <Eye className="h-4 w-4" />
+                            </button>
+                            {perms.canEditSavedInvoice && (
+                              <button
+                                type="button"
+                                onClick={() => onChangeMode('edit', inv.id)}
+                                aria-label={`Edit invoice ${inv.invoiceNo}`}
+                                title="Edit Invoice"
+                                className="rounded p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+                              >
+                                <Pencil className="h-4 w-4" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => onOpenReturnModal(inv)}
+                              aria-label={`Record return for invoice ${inv.invoiceNo}`}
+                              title="Record Sales Return"
+                              className="rounded p-1.5 text-slate-500 hover:bg-amber-50 hover:text-amber-700 dark:text-slate-400 dark:hover:bg-amber-950/60 dark:hover:text-amber-400"
+                            >
+                              <RotateCcw className="h-4 w-4" />
+                            </button>
+                            {perms.canDeleteRecords && (
+                              <button
+                                type="button"
+                                onClick={() => onDeleteInvoice(inv)}
+                                aria-label={`Delete ${inv.invoiceNo}`}
+                                title="Delete Invoice"
+                                className="rounded p-1.5 text-slate-500 hover:bg-red-50 hover:text-red-700 dark:text-slate-400 dark:hover:bg-red-950/60 dark:hover:text-red-400"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+          {filteredReturns.length === 0 ? (
+            <div className="px-6 py-14 text-center">
+              <p className="text-sm text-slate-600 dark:text-slate-400">
+                No sales returns recorded yet. Click the return icon on any invoice to issue a credit note.
+              </p>
+            </div>
+          ) : (
+            <table className="w-full min-w-[680px] border-collapse text-left text-sm">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-600 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-400">
+                  <th className="px-4 py-3 font-medium">Return No.</th>
+                  <th className="px-4 py-3 font-medium">Ref Inv</th>
+                  <th className="px-4 py-3 font-medium">Customer</th>
+                  <th className="px-4 py-3 font-medium">Date</th>
+                  <th className="px-4 py-3 font-medium">Reason</th>
+                  <th className="px-4 py-3 text-right font-medium">Credit Amount</th>
+                  <th className="px-4 py-3 text-right font-medium">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {filteredReturns.map((sr) => (
+                  <tr
+                    key={sr.id}
+                    className="hover:bg-slate-50/70 dark:hover:bg-slate-800/50"
+                  >
+                    <td className="px-4 py-3 font-mono text-xs font-semibold text-amber-800 tabular-nums dark:text-amber-400">
+                      {sr.returnNo}
+                    </td>
+                    <td className="px-4 py-3 font-mono text-xs text-slate-600 tabular-nums dark:text-slate-400">
+                      Inv #{sr.invoiceNo}
+                    </td>
+                    <td className="px-4 py-3 font-medium text-slate-900 dark:text-slate-100">
+                      {sr.customerName}
+                    </td>
+                    <td className="px-4 py-3 text-xs text-slate-600 whitespace-nowrap dark:text-slate-400">
+                      {formatDisplayDate(sr.date)}
+                    </td>
+                    <td className="px-4 py-3 text-xs text-slate-600 dark:text-slate-400">
+                      {sr.reason}
+                    </td>
+                    <td className="px-4 py-3 text-right font-mono font-medium text-emerald-700 tabular-nums whitespace-nowrap dark:text-emerald-400">
+                      {formatCurrency(sr.total)}
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      {perms.canDeleteRecords && (
+                        <button
+                          type="button"
+                          onClick={() => onDeleteSalesReturn(sr)}
+                          aria-label={`Delete return ${sr.returnNo}`}
+                          className="rounded p-1.5 text-slate-500 hover:bg-red-50 hover:text-red-700 dark:text-slate-400 dark:hover:bg-red-950/60 dark:hover:text-red-400"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      )}
     </div>
   );
 }
