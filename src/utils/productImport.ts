@@ -327,6 +327,8 @@ export function buildImportSummaryText(total: number, newCount: number, updatedC
  * Parses an uploaded `.xlsx`, `.xls`, or UTF-8 `.csv` file buffer into a deduplicated,
  * validated product import preview matched against existing products by `Product Code`.
  */
+const MAX_IMPORT_FILE_BYTES = 10 * 1024 * 1024;
+
 export function parseProductImportBuffer(
   buffer: ArrayBuffer | Uint8Array,
   fileName: string,
@@ -334,6 +336,21 @@ export function parseProductImportBuffer(
   suppliers: Party[] = [],
 ): ProductImportPreview {
   const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+  if (bytes.byteLength > MAX_IMPORT_FILE_BYTES) {
+    return {
+      ok: false,
+      error: 'The selected file is too large (limit 10 MB). Please split it into smaller files.',
+      fileName,
+      sheetName: '',
+      rows: [],
+      newCount: 0,
+      updatedCount: 0,
+      skippedRows: [],
+      duplicateInFileCount: 0,
+      summaryText: '',
+      detectedColumns: [],
+    };
+  }
   const lowerName = fileName.toLowerCase();
 
   let wb: XLSX.WorkBook;

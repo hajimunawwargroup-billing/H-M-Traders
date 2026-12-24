@@ -1,5 +1,6 @@
 import 'dotenv/config';
-import express, { type Request, type Response } from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import rateLimit from 'express-rate-limit';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -172,10 +173,44 @@ const PRODUCT_DETECT_SCHEMA = {
   required: ['name', 'urduName', 'brand', 'category', 'unit'],
 };
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 async function startServer() {
   const app = express();
   const httpServer = http.createServer(app);
+
+  // Trust single reverse proxy hop (Cloud Run / hosted proxy) so rate limiting uses real client IPs
+  app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+
+  // Baseline security headers (omit X-Frame-Options so iframe preview embeds cleanly)
+  app.use((_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
+  });
+
+  // Generous rate limiters to satisfy security best practices without interrupting daily shop traffic
+  const apiRateLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 120,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    message: { error: 'Too many API requests. Please wait a moment and try again.' },
+  });
+
+  const spaRateLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 300,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    message: 'Too many requests. Please refresh in a moment.',
+  });
+
   app.use(express.json({ limit: '16mb' }));
+  app.use('/api', apiRateLimiter);
 
   app.get('/api/health', (_req: Request, res: Response) => {
     const key = process.env.GEMINI_API_KEY?.trim();
@@ -188,13 +223,17 @@ async function startServer() {
 
   app.post('/api/ai/scan-bill', async (req: Request, res: Response) => {
     try {
+      if (!isPlainObject(req.body)) {
+        res.status(400).json({ error: 'Invalid request payload.' });
+        return;
+      }
       const {
         mode = 'purchase',
         mimeType,
         base64Data,
         existingBrands = [],
         existingCategories = [],
-      } = req.body ?? {};
+      } = req.body;
 
       if (mode !== 'purchase' && mode !== 'sale') {
         res.status(400).json({ error: 'Invalid scan mode. Expected "purchase" or "sale".' });
@@ -323,7 +362,11 @@ async function startServer() {
 
   app.post('/api/ai/detect-product', async (req: Request, res: Response) => {
     try {
-      const { mimeType, base64Data, knownBrands = [], knownCategories = [] } = req.body ?? {};
+      if (!isPlainObject(req.body)) {
+        res.status(400).json({ error: 'Invalid request payload.' });
+        return;
+      }
+      const { mimeType, base64Data, knownBrands = [], knownCategories = [] } = req.body;
 
       if (typeof mimeType !== 'string' || !ALLOWED_IMAGE_MIMES.has(mimeType)) {
         res.status(400).json({ error: 'Please upload a JPG, PNG, or WebP product photo.' });
@@ -410,7 +453,11 @@ async function startServer() {
 
   app.post('/api/ai/assistant', async (req: Request, res: Response) => {
     try {
-      const { question, history = [], contextSummary = '', accessMode = 'owner' } = req.body ?? {};
+      if (!isPlainObject(req.body)) {
+        res.status(400).json({ error: 'Invalid request payload.' });
+        return;
+      }
+      const { question, history = [], contextSummary = '', accessMode = 'owner' } = req.body;
 
       if (typeof question !== 'string' || question.trim().length === 0) {
         res.status(400).json({ error: 'Please enter a question for H.M AI Assistant.' });
@@ -503,6 +550,10 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
+    const indexHtmlPath = path.resolve(distDir, 'index.html');
+    if (!indexHtmlPath.startsWith(distDir + path.sep)) {
+      throw new Error('Resolved SPA entry path escapes dist directory.');
+    }
     app.use(
       express.static(distDir, {
         setHeaders: (res, filePath) => {
@@ -516,17 +567,45 @@ async function startServer() {
         },
       }),
     );
-    app.get(/^(?!\/api\/).*/, (_req: Request, res: Response) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+    app.get(/^(?!\/api\/).*/, spaRateLimiter, (_req: Request, res: Response) => {
+      res.sendFile(indexHtmlPath);
     });
   }
+
+  // Global error handler for malformed JSON / oversized payloads (prevents stack trace leaks)
+  app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    const candidate = err as { status?: number; type?: string; message?: string } | null;
+    if (candidate?.type === 'entity.too.large' || candidate?.status === 413) {
+      res.status(413).json({ error: 'Request payload is too large. Please upload a smaller file.' });
+      return;
+    }
+    if (err instanceof SyntaxError && candidate?.status === 400) {
+      res.status(400).json({ error: 'Malformed JSON request body.' });
+      return;
+    }
+    console.error('[H.M Server Error]', req.method, req.path, candidate?.message || 'Unexpected error');
+    if (req.path.startsWith('/api/')) {
+      res.status(500).json({ error: 'An unexpected server error occurred. Please try again.' });
+      return;
+    }
+    res.status(500).send('Internal Server Error');
+  });
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`H.M TRADERS server listening on http://0.0.0.0:${PORT}`);
   });
 }
 
+process.on('unhandledRejection', (reason) => {
+  const msg = reason instanceof Error ? reason.message : String(reason);
+  console.error('[H.M Server UnhandledRejection]', msg);
+});
+
 startServer().catch((err) => {
-  console.error('Failed to start H.M TRADERS server:', err);
+  console.error('Failed to start H.M TRADERS server:', err instanceof Error ? err.message : String(err));
   process.exit(1);
 });

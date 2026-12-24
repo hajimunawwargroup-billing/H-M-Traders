@@ -132,26 +132,43 @@ export async function downloadElementAsA4Pdf(element: HTMLElement, filename: str
 }
 
 function escapeHtml(text: string): string {
-  return text
+  return String(text ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function sanitizeImageSrc(rawUrl: string | undefined | null, fallback = ''): string {
+  const trimmed = String(rawUrl ?? '').trim();
+  if (!trimmed) return fallback;
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+    return trimmed;
+  }
+  if (/^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(trimmed)) {
+    return trimmed;
+  }
+  if (/^https:\/\//i.test(trimmed)) {
+    return trimmed;
+  }
+  return fallback;
 }
 
 function buildStandaloneInvoiceSheetHtml(invoice: Invoice, company: CompanyProfile): string {
-  const logoSrc = company.logoDataUrl || DEFAULT_LOGO_PATH;
-  const headerHtml = company.letterheadDataUrl
+  const safeLogoSrc = sanitizeImageSrc(company.logoDataUrl, DEFAULT_LOGO_PATH);
+  const safeLetterheadSrc = sanitizeImageSrc(company.letterheadDataUrl, '');
+  const headerHtml = safeLetterheadSrc
     ? `
       <div style="width:100%;overflow:hidden;">
-        <img src="${escapeHtml(company.letterheadDataUrl)}" alt="${escapeHtml(company.name)}" style="display:block;width:100%;height:auto;object-fit:contain;" />
+        <img src="${escapeHtml(safeLetterheadSrc)}" alt="${escapeHtml(company.name)}" style="display:block;width:100%;height:auto;object-fit:contain;" />
       </div>`
     : `
       <div style="border-bottom:3px solid #000;padding-bottom:12px;">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;">
           <div style="display:flex;align-items:center;gap:12px;">
             <div style="width:64px;height:64px;border-radius:6px;overflow:hidden;background:#000;border:1px solid #d4a11e;">
-              <img src="${escapeHtml(logoSrc)}" alt="H.M TRADERS Logo" style="width:100%;height:100%;object-fit:cover;object-position:center;" />
+              <img src="${escapeHtml(safeLogoSrc)}" alt="H.M TRADERS Logo" style="width:100%;height:100%;object-fit:cover;object-position:center;" />
             </div>
             <div style="font-size:12px;color:#000;">
               <div>${escapeHtml(company.address)}</div>
@@ -174,9 +191,9 @@ function buildStandaloneInvoiceSheetHtml(invoice: Invoice, company: CompanyProfi
             <span>${escapeHtml(item.productName)}</span>
             ${showUrdu ? ` <span dir="rtl" lang="ur" style="font-family:'Noto Nastaliq Urdu',serif;display:inline-block;">${escapeHtml(item.urduName)}</span>` : ''}
           </td>
-          <td style="border:1px solid #000;padding:6px 8px;text-align:right;white-space:nowrap;">${item.quantity}${item.unit ? ` <span style="font-size:11px;color:#334155;">${escapeHtml(item.unit)}</span>` : ''}</td>
-          <td style="border:1px solid #000;padding:6px 8px;text-align:right;">${item.rate}</td>
-          <td style="border:1px solid #000;padding:6px 8px;text-align:right;">${item.discountPercent > 0 ? `${item.discountPercent}%` : ''}</td>
+          <td style="border:1px solid #000;padding:6px 8px;text-align:right;white-space:nowrap;">${Number(item.quantity) || 0}${item.unit ? ` <span style="font-size:11px;color:#334155;">${escapeHtml(item.unit)}</span>` : ''}</td>
+          <td style="border:1px solid #000;padding:6px 8px;text-align:right;">${Number(item.rate) || 0}</td>
+          <td style="border:1px solid #000;padding:6px 8px;text-align:right;">${(Number(item.discountPercent) || 0) > 0 ? `${Number(item.discountPercent) || 0}%` : ''}</td>
           <td style="border:1px solid #000;padding:6px 8px;text-align:right;">${formatFixedAmount(item.discount)}</td>
           <td style="border:1px solid #000;padding:6px 8px;text-align:right;">${formatFixedAmount(item.amount)}</td>
         </tr>`;
@@ -195,9 +212,9 @@ function buildStandaloneInvoiceSheetHtml(invoice: Invoice, company: CompanyProfi
         </div>
         <div style="width:36%;padding-top:20px;font-size:13px;line-height:1.5;">
           <div><strong>Inv No.</strong> ${escapeHtml(invoice.invoiceNo)}</div>
-          <div><strong>Date</strong> ${formatInvoiceDate(invoice.date)}</div>
-          <div><strong>Term Days</strong> ${invoice.termsDays}</div>
-          <div><strong>Due Date</strong> ${formatInvoiceDate(invoice.dueDate)}</div>
+          <div><strong>Date</strong> ${escapeHtml(formatInvoiceDate(invoice.date))}</div>
+          <div><strong>Term Days</strong> ${Number(invoice.termsDays) || 0}</div>
+          <div><strong>Due Date</strong> ${escapeHtml(formatInvoiceDate(invoice.dueDate))}</div>
           <div><strong>Account No</strong> ${escapeHtml(invoice.customerAccountNo || '—')}</div>
         </div>
       </div>
