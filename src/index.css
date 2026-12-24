@@ -84,4 +84,27 @@
     break-inside: avoid;
     page-break-inside: avoid;
   }
+
+  /* Scoped 1-page printable Quick-Start Guide */
+  body.printing-quick-start-guide * {
+    visibility: hidden !important;
+  }
+
+  body.printing-quick-start-guide .quick-start-print-sheet,
+  body.printing-quick-start-guide .quick-start-print-sheet * {
+    visibility: visible !important;
+  }
+
+  body.printing-quick-start-guide .quick-start-print-sheet {
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
 }

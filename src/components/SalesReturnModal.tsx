@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { RotateCcw, X } from 'lucide-react';
-import type { Invoice } from '../types/models';
+import type { Invoice, SalesReturnCondition } from '../types/models';
 import type { CreateSalesReturnInput } from '../store/stateActions';
 import {
   calculateDocumentTotals,
@@ -27,6 +27,7 @@ const COMMON_REASONS = [
 export function SalesReturnModal({ open, invoice, onClose, onSave }: SalesReturnModalProps) {
   const [date, setDate] = useState(getTodayIso());
   const [reason, setReason] = useState(COMMON_REASONS[0]);
+  const [condition, setCondition] = useState<SalesReturnCondition>('resellable');
   const [returnQtyByItemId, setReturnQtyByItemId] = useState<Record<string, number>>({});
   const [error, setError] = useState('');
 
@@ -34,6 +35,7 @@ export function SalesReturnModal({ open, invoice, onClose, onSave }: SalesReturn
     if (open && invoice) {
       setDate(getTodayIso());
       setReason(COMMON_REASONS[0]);
+      setCondition('resellable');
       const init: Record<string, number> = {};
       for (const item of invoice.items) {
         init[item.id] = 0;
@@ -88,6 +90,7 @@ export function SalesReturnModal({ open, invoice, onClose, onSave }: SalesReturn
       invoiceId: invoice.id,
       date,
       reason,
+      condition,
       items: draftItems,
     });
   };
@@ -176,6 +179,54 @@ export function SalesReturnModal({ open, invoice, onClose, onSave }: SalesReturn
               </div>
             </div>
 
+            {/* Resellable vs Damaged Return Condition */}
+            <div>
+              <span className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-slate-300">
+                Returned Stock Condition
+              </span>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" role="radiogroup" aria-label="Return stock condition">
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={condition === 'resellable'}
+                  data-testid="return-condition-resellable"
+                  onClick={() => setCondition('resellable')}
+                  className={`rounded-md border px-3 py-2.5 text-left transition-colors ${
+                    condition === 'resellable'
+                      ? 'border-emerald-500 bg-emerald-50/80 text-emerald-950 dark:border-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-200'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                  }`}
+                >
+                  <div className="text-xs font-semibold">Resellable — Restock Inventory</div>
+                  <div className="mt-0.5 text-[11px] opacity-80">
+                    Adds returned qty back into sellable stock and credits customer.
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={condition === 'damaged'}
+                  data-testid="return-condition-damaged"
+                  onClick={() => {
+                    setCondition('damaged');
+                    if (reason === COMMON_REASONS[0]) {
+                      setReason('Damaged / cracked item');
+                    }
+                  }}
+                  className={`rounded-md border px-3 py-2.5 text-left transition-colors ${
+                    condition === 'damaged'
+                      ? 'border-amber-500 bg-amber-50/80 text-amber-950 dark:border-amber-600 dark:bg-amber-950/40 dark:text-amber-200'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                  }`}
+                >
+                  <div className="text-xs font-semibold">Damaged / Defective — Credit Only</div>
+                  <div className="mt-0.5 text-[11px] opacity-80">
+                    Credits customer &amp; adjusts daily net sales WITHOUT inflating stock.
+                  </div>
+                </button>
+              </div>
+            </div>
+
             <div className="overflow-x-auto rounded-md border border-slate-200 dark:border-slate-800">
               <table className="w-full border-collapse text-left text-xs">
                 <thead>
@@ -257,7 +308,7 @@ export function SalesReturnModal({ open, invoice, onClose, onSave }: SalesReturn
               type="submit"
               className="rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white hover:bg-blue-800 whitespace-nowrap dark:bg-blue-600 dark:hover:bg-blue-500"
             >
-              Save Return &amp; Restock
+              {condition === 'damaged' ? 'Save Damaged Return (Credit Only)' : 'Save Return & Restock'}
             </button>
           </div>
         </form>

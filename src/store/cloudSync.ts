@@ -71,9 +71,13 @@ function sanitizeItems(items: LineItem[]): LineItem[] {
   });
 }
 
-function buildWorkspaceFields(company: CompanyProfile) {
+export function buildWorkspaceFields(company: CompanyProfile) {
   const rawPin = typeof company.ownerPin === 'string' ? company.ownerPin.trim() : '';
   const ownerPin = /^\d{4}$/.test(rawPin) ? rawPin : '1234';
+  const rawMaxDisc = Number(company.maxStaffDiscountPercent ?? 10);
+  const maxStaffDiscountPercent = Number.isFinite(rawMaxDisc)
+    ? Math.max(0, Math.min(100, Math.round(rawMaxDisc * 100) / 100))
+    : 10;
   return {
     companyName: clampStr(company.name, 120) || 'H.M TRADERS',
     tagline: clampStr(company.tagline, 180),
@@ -83,6 +87,7 @@ function buildWorkspaceFields(company: CompanyProfile) {
     defaultTermsDays: Math.round(safeNonNeg(company.defaultTermsDays)),
     openingCashBalance: safeNum(company.openingCashBalance),
     ownerPin,
+    maxStaffDiscountPercent,
     preparedByName: clampStr(company.preparedByName, 120),
     approvedByName: clampStr(company.approvedByName, 120),
     preparedByLabel: clampStr(company.preparedByLabel, 60) || 'Prepared By',
@@ -133,7 +138,7 @@ function buildPartyFields(p: Party) {
   };
 }
 
-function buildInvoiceFields(inv: Invoice) {
+export function buildInvoiceFields(inv: Invoice) {
   return {
     invoiceNo: clampStr(inv.invoiceNo, 40) || '1',
     customerId: clampStr(inv.customerId, 128) || 'unknown',
@@ -154,7 +159,7 @@ function buildInvoiceFields(inv: Invoice) {
   };
 }
 
-function buildSalesReturnFields(sr: SalesReturn) {
+export function buildSalesReturnFields(sr: SalesReturn) {
   return {
     returnNo: clampStr(sr.returnNo, 40) || 'SR-101',
     invoiceId: clampStr(sr.invoiceId, 128),
@@ -163,12 +168,13 @@ function buildSalesReturnFields(sr: SalesReturn) {
     customerName: clampStr(sr.customerName, 160) || 'Customer',
     date: clampStr(sr.date, 20),
     reason: clampStr(sr.reason, 240),
+    condition: sr.condition === 'damaged' ? 'damaged' : 'resellable',
     items: sanitizeItems(sr.items),
     total: safeNonNeg(sr.total),
   };
 }
 
-function buildPurchaseFields(pur: Purchase) {
+export function buildPurchaseFields(pur: Purchase) {
   return {
     billNo: clampStr(pur.billNo, 40) || 'PUR-2001',
     supplierId: clampStr(pur.supplierId, 128) || 'unknown',
@@ -184,7 +190,7 @@ function buildPurchaseFields(pur: Purchase) {
   };
 }
 
-function buildPaymentFields(pay: Payment) {
+export function buildPaymentFields(pay: Payment) {
   return {
     voucherNo: clampStr(pay.voucherNo, 40) || 'PAY-3001',
     partyId: clampStr(pay.partyId, 128) || 'unknown',
@@ -234,6 +240,31 @@ export async function checkWorkspaceExists(uid: string): Promise<boolean> {
     return snap.exists();
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+/**
+ * Production-safe clean workspace initializer: creates ONLY the root company workspace
+ * document in Firestore WITHOUT auto-seeding any dummy products, customers, or invoices.
+ */
+export async function createCleanCloudWorkspace(
+  uid: string,
+  company: CompanyProfile,
+  knownPaths: Set<string>,
+): Promise<void> {
+  const wsPath = `workspaces/${uid}`;
+  const wsRef = doc(db, 'workspaces', uid);
+  const wsFields = buildWorkspaceFields(company);
+  try {
+    await setDoc(wsRef, {
+      ownerId: uid,
+      ...wsFields,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    knownPaths.add(wsPath);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, wsPath);
   }
 }
 
@@ -449,11 +480,17 @@ export async function syncStateDeltaToCloud(
   prevState: AppState,
   nextState: AppState,
   knownPaths: Set<string>,
+  role: 'admin' | 'staff' = 'admin',
 ): Promise<void> {
   const wsPath = `workspaces/${uid}`;
+  const isAdmin = role === 'admin';
 
-  // 1. Company / workspace settings diff
-  if (JSON.stringify(buildWorkspaceFields(prevState.company)) !== JSON.stringify(buildWorkspaceFields(nextState.company))) {
+  // 1. Company / workspace settings diff (Admin only)
+  if (
+    isAdmin &&
+    JSON.stringify(buildWorkspaceFields(prevState.company)) !==
+      JSON.stringify(buildWorkspaceFields(nextState.company))
+  ) {
     const wsRef = doc(db, 'workspaces', uid);
     const fields = buildWorkspaceFields(nextState.company);
     try {
@@ -484,11 +521,13 @@ export async function syncStateDeltaToCloud(
     const nextMap = new Map(nextItems.map((i) => [i.id, i]));
     const CHUNK = 350;
 
-    // 1. Deleted documents (batched)
+    // 1. Deleted documents (Admin only; staff cannot delete records in Firestore rules)
     const deletedIds: string[] = [];
-    for (const [id] of prevMap) {
-      if (!nextMap.has(id)) {
-        deletedIds.push(id);
+    if (isAdmin) {
+      for (const [id] of prevMap) {
+        if (!nextMap.has(id)) {
+          deletedIds.push(id);
+        }
       }
     }
     for (let i = 0; i < deletedIds.length; i += CHUNK) {
@@ -524,12 +563,29 @@ export async function syncStateDeltaToCloud(
       }
       const p = `${wsPath}/${sub}/${id}`;
       if (knownPaths.has(p) && supportsUpdate) {
-        pendingWrites.push({
-          id,
-          path: p,
-          kind: 'update',
-          payload: { ...nextFields, updatedAt: serverTimestamp() },
-        });
+        if (!isAdmin && sub === 'products') {
+          // Staff updates to products are strictly limited to stockQty + updatedDate + updatedAt
+          pendingWrites.push({
+            id,
+            path: p,
+            kind: 'update',
+            payload: {
+              stockQty: nextFields.stockQty,
+              updatedDate: nextFields.updatedDate,
+              updatedAt: serverTimestamp(),
+            },
+          });
+        } else if (!isAdmin && sub === 'invoices') {
+          // Staff cannot edit saved invoices
+          continue;
+        } else {
+          pendingWrites.push({
+            id,
+            path: p,
+            kind: 'update',
+            payload: { ...nextFields, updatedAt: serverTimestamp() },
+          });
+        }
       } else if (!knownPaths.has(p)) {
         const base: Record<string, unknown> = {
           ownerId: uid,
@@ -663,6 +719,7 @@ function mapDocToSalesReturn(id: string, d: DocumentData): SalesReturn {
     customerName: String(d.customerName ?? ''),
     date: String(d.date ?? ''),
     reason: String(d.reason ?? ''),
+    condition: d.condition === 'damaged' ? 'damaged' : 'resellable',
     items: Array.isArray(d.items) ? (d.items as LineItem[]) : [],
     total: Number(d.total ?? 0),
     createdAt: String(d.createdDate ?? new Date().toISOString()),
@@ -805,6 +862,7 @@ export function subscribeWorkspaceCloud(
           knownPaths.add(wsPath);
           const d = snap.data();
           const rawPin = typeof d.ownerPin === 'string' ? d.ownerPin.trim() : '';
+          const rawMaxDisc = Number(d.maxStaffDiscountPercent ?? 10);
           company = {
             name: String(d.companyName ?? 'H.M TRADERS'),
             tagline: String(d.tagline ?? 'Deals In Asli Shahbaz Industry'),
@@ -814,6 +872,9 @@ export function subscribeWorkspaceCloud(
             defaultTermsDays: Number(d.defaultTermsDays ?? 0),
             openingCashBalance: Number(d.openingCashBalance ?? 0),
             ownerPin: /^\d{4}$/.test(rawPin) ? rawPin : '1234',
+            maxStaffDiscountPercent: Number.isFinite(rawMaxDisc)
+              ? Math.max(0, Math.min(100, rawMaxDisc))
+              : 10,
             preparedByName: String(d.preparedByName ?? ''),
             approvedByName: String(d.approvedByName ?? ''),
             preparedByLabel: String(d.preparedByLabel ?? 'Prepared By'),

@@ -125,6 +125,7 @@ export function SalesView({
         products={products}
         invoices={invoices}
         nextInvoiceNo={nextNo}
+        accessMode={accessMode}
         initialCustomerId={initialCustomerId}
         onScanBillPhoto={onScanBillPhoto}
         onCancel={() => onChangeMode('list', null)}
@@ -142,6 +143,7 @@ export function SalesView({
         products={products}
         invoices={invoices}
         nextInvoiceNo={selectedInvoice.invoiceNo}
+        accessMode={accessMode}
         editingInvoice={selectedInvoice}
         onCancel={() => onChangeMode('preview', selectedInvoice.id)}
         onSave={(input) => onUpdateInvoice(selectedInvoice.id, input)}
@@ -574,7 +576,18 @@ export function SalesView({
                       {formatDisplayDate(sr.date)}
                     </td>
                     <td className="px-4 py-3 text-xs text-slate-600 dark:text-slate-400">
-                      {sr.reason}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
+                            sr.condition === 'damaged'
+                              ? 'bg-amber-100 text-amber-900 dark:bg-amber-950/70 dark:text-amber-300'
+                              : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300'
+                          }`}
+                        >
+                          {sr.condition === 'damaged' ? 'Damaged' : 'Resellable'}
+                        </span>
+                        <span>{sr.reason}</span>
+                      </div>
                     </td>
                     <td className="px-4 py-3 text-right font-mono font-medium text-emerald-700 tabular-nums whitespace-nowrap dark:text-emerald-400">
                       {formatCurrency(sr.total)}

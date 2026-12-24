@@ -1,4 +1,4 @@
-import { initializeApp } from 'firebase/app';
+import { deleteApp, initializeApp, type FirebaseApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import {
   doc,
@@ -10,16 +10,43 @@ import {
   waitForPendingWrites,
   type Firestore,
 } from 'firebase/firestore';
-import firebaseConfig from '../firebase-applet-config.json';
+import bundledFirebaseConfig from '../firebase-applet-config.json';
 
-const app = initializeApp(firebaseConfig);
+function readEnv(key: string): string {
+  const env = (import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env;
+  return (env?.[key] ?? '').trim();
+}
+
+export const resolvedFirebaseConfig = {
+  apiKey: readEnv('VITE_FIREBASE_API_KEY') || bundledFirebaseConfig.apiKey,
+  authDomain: readEnv('VITE_FIREBASE_AUTH_DOMAIN') || bundledFirebaseConfig.authDomain,
+  projectId: readEnv('VITE_FIREBASE_PROJECT_ID') || bundledFirebaseConfig.projectId,
+  storageBucket: readEnv('VITE_FIREBASE_STORAGE_BUCKET') || bundledFirebaseConfig.storageBucket,
+  messagingSenderId:
+    readEnv('VITE_FIREBASE_MESSAGING_SENDER_ID') || bundledFirebaseConfig.messagingSenderId,
+  appId: readEnv('VITE_FIREBASE_APP_ID') || bundledFirebaseConfig.appId,
+  firestoreDatabaseId:
+    readEnv('VITE_FIREBASE_DATABASE_ID') || bundledFirebaseConfig.firestoreDatabaseId,
+};
+
+export const HOSTING_METADATA = {
+  liveUrl: readEnv('VITE_LIVE_APP_URL') || 'https://hm-traders.netlify.app/',
+  hostingPlatform: 'Netlify (Static SPA + PWA)',
+  firebaseProjectId: resolvedFirebaseConfig.projectId,
+  firestoreDatabaseId: resolvedFirebaseConfig.firestoreDatabaseId || '(default)',
+  supportAgency: 'ANG Software Agency',
+  supportPhone: '0331-2627716',
+  supportHours: 'Mon–Sat · 10:00 AM – 8:00 PM PKT',
+};
+
+const app = initializeApp(resolvedFirebaseConfig);
 
 export type FirestorePersistenceMode = 'multi-tab' | 'single-tab' | 'memory';
 
 let persistenceMode: FirestorePersistenceMode = 'memory';
 
 function initPersistentFirestore(): Firestore {
-  const databaseId = firebaseConfig.firestoreDatabaseId;
+  const databaseId = resolvedFirebaseConfig.firestoreDatabaseId;
   // Prefer multi-tab persistent IndexedDB cache so shop PC + multiple tabs queue offline writes safely
   try {
     const instance = initializeFirestore(
@@ -57,6 +84,23 @@ export const db: Firestore = initPersistentFirestore();
 export const firestorePersistenceMode: FirestorePersistenceMode = persistenceMode;
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
+
+/**
+ * Creates a short-lived secondary Firebase App instance used exclusively by an Admin
+ * to create a Staff email/password account WITHOUT signing out the active Admin session.
+ */
+export function createSecondaryAuthApp(nameSuffix?: string): FirebaseApp {
+  const appName = `hm-staff-provisioner-${nameSuffix ?? Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  return initializeApp(resolvedFirebaseConfig, appName);
+}
+
+export async function disposeSecondaryAuthApp(secondaryApp: FirebaseApp): Promise<void> {
+  try {
+    await deleteApp(secondaryApp);
+  } catch {
+    // Ignore cleanup errors if already deleted
+  }
+}
 
 export async function waitForFirestorePendingWrites(): Promise<void> {
   try {

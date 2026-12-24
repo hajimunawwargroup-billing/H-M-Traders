@@ -1,4 +1,5 @@
 import type {
+  AppAccessMode,
   AppState,
   Cheque,
   ChequeDirection,
@@ -15,7 +16,12 @@ import type {
   ProductCategory,
   Purchase,
   SalesReturn,
+  SalesReturnCondition,
 } from '../types/models';
+import {
+  normalizeMaxStaffDiscount,
+  validateInvoiceDiscountForRole,
+} from '../utils/accessControl';
 import {
   calculateDocumentTotals,
   calculateDueDate,
@@ -34,6 +40,7 @@ import {
 } from '../utils/pricing';
 import {
   clampDiscountPercent,
+  isQuantityTracked,
   sanitizeKgPerPcs,
 } from '../utils/wholesaleProduct';
 
@@ -511,6 +518,60 @@ function adjustProductStock(
   });
 }
 
+export interface StockValidationError {
+  productId: string;
+  productName: string;
+  requestedQty: number;
+  availableQty: number;
+  unit: string;
+}
+
+/**
+ * Validates that every tracked product in the requested invoice line items has enough stock.
+ * Aggregates duplicate product rows across the invoice so splitting across two rows cannot bypass stock checks.
+ */
+export function validateStockForInvoice(
+  products: Product[],
+  items: Pick<LineItemDraft, 'productId' | 'productName' | 'quantity'>[],
+  existingInvoiceItems: Pick<LineItem, 'productId' | 'quantity'>[] = [],
+): StockValidationError[] {
+  const productById = new Map(products.map((p) => [p.id, p]));
+  const requestedByProduct = new Map<string, number>();
+  for (const item of items) {
+    if (!item.productId || item.quantity <= 0) continue;
+    requestedByProduct.set(
+      item.productId,
+      roundMoney((requestedByProduct.get(item.productId) ?? 0) + item.quantity),
+    );
+  }
+
+  const originalByProduct = new Map<string, number>();
+  for (const item of existingInvoiceItems) {
+    if (!item.productId || item.quantity <= 0) continue;
+    originalByProduct.set(
+      item.productId,
+      roundMoney((originalByProduct.get(item.productId) ?? 0) + item.quantity),
+    );
+  }
+
+  const errors: StockValidationError[] = [];
+  for (const [productId, requestedQty] of requestedByProduct.entries()) {
+    const product = productById.get(productId);
+    if (!product || !isQuantityTracked(product)) continue;
+    const availableQty = roundMoney(product.stockQty + (originalByProduct.get(productId) ?? 0));
+    if (requestedQty > availableQty + 0.0001) {
+      errors.push({
+        productId,
+        productName: product.name,
+        requestedQty,
+        availableQty,
+        unit: product.unit || 'Pcs',
+      });
+    }
+  }
+  return errors;
+}
+
 export interface CreateInvoiceInput {
   invoiceNo?: string;
   customerId: string;
@@ -519,23 +580,62 @@ export interface CreateInvoiceInput {
   dueDate?: string;
   items: LineItemDraft[];
   notes: string;
+  cashReceivedNow?: number;
+  paymentMode?: PaymentMode;
+  accessMode?: AppAccessMode;
+  maxStaffDiscountPercent?: number;
 }
 
-export function createInvoice(state: AppState, input: CreateInvoiceInput): { state: AppState; invoice: Invoice } {
+export function createInvoice(
+  state: AppState,
+  input: CreateInvoiceInput,
+): { state: AppState; invoice: Invoice; payment: Payment | null } {
   const customer = state.parties.find((p) => p.id === input.customerId);
   if (!customer) {
     throw new Error('Please select a valid customer.');
+  }
+  for (const row of input.items) {
+    if (row.productName.trim() !== '' && (row.quantity <= 0 || row.rate < 0)) {
+      throw new Error('Every line item must have a positive quantity and non-negative rate.');
+    }
   }
   const items = normalizeLineItems(input.items);
   if (items.length === 0) {
     throw new Error('Please add at least one line item with quantity greater than 0.');
   }
 
+  // Strictly block overselling tracked products
+  const stockErrors = validateStockForInvoice(state.products, items);
+  if (stockErrors.length > 0) {
+    const first = stockErrors[0];
+    throw new Error(
+      `Insufficient stock for "${first.productName}": requested ${first.requestedQty} ${first.unit}, only ${first.availableQty} ${first.unit} available.`,
+    );
+  }
+
   const totals = calculateDocumentTotals(items);
+
+  // Enforce Staff discount cap if applicable
+  const discountCheck = validateInvoiceDiscountForRole(
+    totals.subTotal,
+    totals.totalDiscount,
+    input.accessMode ?? 'owner',
+    input.maxStaffDiscountPercent ?? state.company.maxStaffDiscountPercent,
+  );
+  if (!discountCheck.ok) {
+    throw new Error(discountCheck.error || 'Discount exceeds permitted role limit.');
+  }
+
+  const cashReceived = roundMoney(Math.max(0, Number(input.cashReceivedNow ?? 0) || 0));
+  if (cashReceived > totals.total + 0.01) {
+    throw new Error('Cash received now cannot exceed the invoice total.');
+  }
+
   const invoiceNo =
     input.invoiceNo?.trim() ||
     getNextNumber('', state.invoices.map((i) => i.invoiceNo), 11);
   const dueDate = input.dueDate?.trim() || calculateDueDate(input.date, input.termsDays);
+  const nowIso = new Date().toISOString();
 
   const invoice: Invoice = {
     id: createId('inv'),
@@ -552,18 +652,42 @@ export function createInvoice(state: AppState, input: CreateInvoiceInput): { sta
     ...totals,
     totalInWords: numberToWords(totals.total),
     notes: input.notes.trim(),
-    createdAt: new Date().toISOString(),
+    createdAt: nowIso,
   };
 
   const products = adjustProductStock(state.products, items, -1);
+
+  let payment: Payment | null = null;
+  let nextPayments = state.payments;
+  if (cashReceived > 0) {
+    payment = {
+      id: createId('pay'),
+      voucherNo: getNextNumber('PAY-', state.payments.map((p) => p.voucherNo), 3001),
+      partyId: customer.id,
+      partyType: 'customer',
+      partyName: customer.name,
+      date: input.date,
+      amount: cashReceived,
+      mode: input.paymentMode ?? 'Cash',
+      reference: `Inv #${invoice.invoiceNo}`,
+      notes:
+        cashReceived >= totals.total
+          ? `Full payment on Inv #${invoice.invoiceNo}`
+          : `Partial payment on Inv #${invoice.invoiceNo} (Remaining Udhaar: Rs. ${roundMoney(totals.total - cashReceived)})`,
+      createdAt: nowIso,
+    };
+    nextPayments = [payment, ...state.payments];
+  }
 
   return {
     state: {
       ...state,
       products,
       invoices: [invoice, ...state.invoices],
+      payments: nextPayments,
     },
     invoice,
+    payment,
   };
 }
 
@@ -583,6 +707,14 @@ export function updateInvoice(
   const items = normalizeLineItems(input.items);
   if (items.length === 0) {
     throw new Error('Please add at least one line item with quantity greater than 0.');
+  }
+
+  const stockErrors = validateStockForInvoice(state.products, items, existing.items);
+  if (stockErrors.length > 0) {
+    const first = stockErrors[0];
+    throw new Error(
+      `Insufficient stock for "${first.productName}": requested ${first.requestedQty} ${first.unit}, only ${first.availableQty} ${first.unit} available.`,
+    );
   }
 
   const totals = calculateDocumentTotals(items);
@@ -634,6 +766,7 @@ export interface CreateSalesReturnInput {
   invoiceId: string;
   date: string;
   reason: string;
+  condition?: SalesReturnCondition;
   items: LineItemDraft[];
 }
 
@@ -650,6 +783,7 @@ export function createSalesReturn(
     throw new Error('Enter return quantity greater than 0 for at least one item.');
   }
 
+  const condition: SalesReturnCondition = input.condition === 'damaged' ? 'damaged' : 'resellable';
   const totals = calculateDocumentTotals(items);
   const returnNo = getNextNumber('SR-', state.salesReturns.map((sr) => sr.returnNo), 101);
 
@@ -661,14 +795,16 @@ export function createSalesReturn(
     customerId: invoice.customerId,
     customerName: invoice.customerName,
     date: input.date,
-    reason: input.reason.trim() || 'Returned goods',
+    reason: input.reason.trim() || (condition === 'damaged' ? 'Damaged / defective item' : 'Returned goods'),
+    condition,
     items,
     total: totals.total,
     createdAt: new Date().toISOString(),
   };
 
-  // Returning goods adds stock back into inventory
-  const products = adjustProductStock(state.products, items, 1);
+  // Resellable returns add stock back into sellable inventory; Damaged returns credit customer without inflating stock
+  const products =
+    condition === 'resellable' ? adjustProductStock(state.products, items, 1) : state.products;
 
   return {
     state: {
@@ -683,8 +819,10 @@ export function createSalesReturn(
 export function deleteSalesReturn(state: AppState, returnId: string): AppState {
   const target = state.salesReturns.find((sr) => sr.id === returnId);
   if (!target) return state;
-  // Reversing a sales return removes the previously restocked items
-  const products = adjustProductStock(state.products, target.items, -1);
+  const wasResellable = (target.condition ?? 'resellable') === 'resellable';
+  const products = wasResellable
+    ? adjustProductStock(state.products, target.items, -1)
+    : state.products;
   return {
     ...state,
     products,
@@ -705,6 +843,16 @@ export function createPurchase(state: AppState, input: CreatePurchaseInput): { s
   const supplier = state.parties.find((p) => p.id === input.supplierId);
   if (!supplier) {
     throw new Error('Please select a valid supplier.');
+  }
+  for (const row of input.items) {
+    if (row.productName.trim() !== '') {
+      if (!Number.isFinite(row.quantity) || row.quantity <= 0) {
+        throw new Error(`Quantity for "${row.productName}" must be greater than 0.`);
+      }
+      if (!Number.isFinite(row.rate) || row.rate < 0) {
+        throw new Error(`Purchase rate for "${row.productName}" cannot be negative.`);
+      }
+    }
   }
   const items = normalizeLineItems(input.items);
   if (items.length === 0) {
@@ -1097,6 +1245,9 @@ export function updateCompanyProfile(state: AppState, company: CompanyProfile): 
       defaultTermsDays: Math.max(0, Math.round(company.defaultTermsDays)),
       openingCashBalance: roundMoney(company.openingCashBalance ?? 0),
       ownerPin,
+      maxStaffDiscountPercent: normalizeMaxStaffDiscount(
+        company.maxStaffDiscountPercent ?? state.company.maxStaffDiscountPercent,
+      ),
       preparedByName: company.preparedByName.trim(),
       approvedByName: company.approvedByName.trim(),
       preparedByLabel: company.preparedByLabel.trim() || 'Prepared By',

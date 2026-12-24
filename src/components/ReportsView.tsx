@@ -16,7 +16,11 @@ import {
   getTodayIso,
 } from '../utils/calculations';
 import { buildCashBookWorkbook, downloadWorkbook } from '../utils/excelExport';
-import { buildDailyCashBook, buildProfitFinancialReport } from '../utils/reports';
+import {
+  buildDailyCashBook,
+  buildDailyClosingSummary,
+  buildProfitFinancialReport,
+} from '../utils/reports';
 import { buildCashBookCsv, triggerFileDownload } from '../utils/exportBackup';
 import { UrduText } from './UrduText';
 
@@ -75,6 +79,11 @@ export function ReportsView({
 
   const cashBook = useMemo(
     () => buildDailyCashBook(state, cashDate),
+    [state, cashDate],
+  );
+
+  const dailyClosing = useMemo(
+    () => buildDailyClosingSummary(state, cashDate),
     [state, cashDate],
   );
 
@@ -220,6 +229,88 @@ export function ReportsView({
               </button>
             </div>
           </div>
+
+          {/* Daily Closing Sales, Discounts, Returns, Collection & Credit Summary */}
+          <section
+            aria-label="Daily closing summary"
+            data-testid="daily-closing-summary"
+            className="overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/70 px-5 py-3 dark:border-slate-800 dark:bg-slate-800/50">
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-700 dark:text-slate-300">
+                Daily Closing Summary — {formatDisplayDate(cashDate)}
+              </h2>
+              <span className="text-xs text-slate-500 dark:text-slate-400">
+                {dailyClosing.invoiceCount}{' '}
+                {dailyClosing.invoiceCount === 1 ? 'bill' : 'bills'} · Total Receivables:{' '}
+                <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                  {formatCurrency(dailyClosing.totalOutstandingReceivables)}
+                </span>
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-px bg-slate-200 sm:grid-cols-3 lg:grid-cols-6 dark:bg-slate-800">
+              <div className="bg-white p-4 dark:bg-slate-900">
+                <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  Gross Sales
+                </div>
+                <div className="mt-1 font-mono text-base font-semibold text-slate-900 tabular-nums dark:text-slate-100">
+                  {formatCurrency(dailyClosing.grossSales)}
+                </div>
+              </div>
+              <div className="bg-white p-4 dark:bg-slate-900">
+                <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  Discounts
+                </div>
+                <div className="mt-1 font-mono text-base font-semibold text-amber-700 tabular-nums dark:text-amber-400">
+                  {formatCurrency(dailyClosing.totalDiscounts)}
+                </div>
+              </div>
+              <div className="bg-white p-4 dark:bg-slate-900">
+                <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  Returns
+                </div>
+                <div className="mt-1 font-mono text-base font-semibold text-red-700 tabular-nums dark:text-red-400">
+                  {formatCurrency(dailyClosing.returnsTotal)}
+                </div>
+                {dailyClosing.returnsTotal > 0 && (
+                  <div className="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
+                    Resell: {formatCurrency(dailyClosing.resellableReturnsTotal, false)} · Dmg:{' '}
+                    {formatCurrency(dailyClosing.damagedReturnsTotal, false)}
+                  </div>
+                )}
+              </div>
+              <div className="bg-white p-4 dark:bg-slate-900">
+                <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  Net Sales
+                </div>
+                <div className="mt-1 font-mono text-base font-bold text-slate-900 tabular-nums dark:text-slate-100">
+                  {formatCurrency(dailyClosing.netSalesAfterReturns)}
+                </div>
+              </div>
+              <div className="bg-white p-4 dark:bg-slate-900">
+                <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  Cash Collected
+                </div>
+                <div className="mt-1 font-mono text-base font-semibold text-emerald-700 tabular-nums dark:text-emerald-400">
+                  {formatCurrency(dailyClosing.totalCollectedToday)}
+                </div>
+                {dailyClosing.bankCollectedToday > 0 && (
+                  <div className="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
+                    Cash {formatCurrency(dailyClosing.cashCollectedToday, false)} · Bank{' '}
+                    {formatCurrency(dailyClosing.bankCollectedToday, false)}
+                  </div>
+                )}
+              </div>
+              <div className="bg-white p-4 dark:bg-slate-900">
+                <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  Credit / Udhaar
+                </div>
+                <div className="mt-1 font-mono text-base font-semibold text-blue-700 tabular-nums dark:text-blue-400">
+                  {formatCurrency(dailyClosing.creditAddedToday)}
+                </div>
+              </div>
+            </div>
+          </section>
 
           {/* 4-Metric Cash Strip */}
           <section aria-label="Daily cash summary">

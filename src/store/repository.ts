@@ -73,6 +73,11 @@ function normalizeState(candidate: unknown): AppState | null {
           ? obj.company.openingCashBalance
           : 45000,
       ownerPin,
+      maxStaffDiscountPercent:
+        typeof obj.company.maxStaffDiscountPercent === 'number' &&
+        Number.isFinite(obj.company.maxStaffDiscountPercent)
+          ? Math.max(0, Math.min(100, Math.round(obj.company.maxStaffDiscountPercent * 100) / 100))
+          : 10,
       preparedByName: obj.company.preparedByName ?? '',
       approvedByName: obj.company.approvedByName ?? '',
       preparedByLabel: obj.company.preparedByLabel ?? 'Prepared By',

@@ -133,10 +133,20 @@ export function PurchasesView({
       setError('Please select a supplier.');
       return;
     }
-    const validRows = rows.filter((r) => r.productName.trim() !== '' && r.quantity > 0);
-    if (validRows.length === 0) {
-      setError('Add at least one item with quantity greater than 0.');
+    const enteredRows = rows.filter((r) => r.productName.trim() !== '');
+    if (enteredRows.length === 0) {
+      setError('Add at least one item with a product name and quantity greater than 0.');
       return;
+    }
+    for (const row of enteredRows) {
+      if (!Number.isFinite(row.quantity) || row.quantity <= 0) {
+        setError(`Quantity for "${row.productName}" must be greater than 0 (zero/negative not allowed).`);
+        return;
+      }
+      if (!Number.isFinite(row.rate) || row.rate < 0) {
+        setError(`Purchase rate for "${row.productName}" cannot be negative.`);
+        return;
+      }
     }
     setError('');
     onCreatePurchase({
@@ -144,7 +154,7 @@ export function PurchasesView({
       supplierId,
       supplierRefNo,
       date,
-      items: validRows,
+      items: enteredRows,
       notes,
     });
   };

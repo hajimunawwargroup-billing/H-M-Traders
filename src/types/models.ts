@@ -32,6 +32,21 @@ export type PaymentMode = 'Cash' | 'Bank Transfer' | 'Cheque';
 
 export type AppAccessMode = 'owner' | 'staff';
 
+export type UserRole = 'admin' | 'staff';
+
+export interface UserProfile {
+  uid: string;
+  name: string;
+  email: string;
+  role: UserRole;
+  workspaceId: string;
+  active: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export type SalesReturnCondition = 'resellable' | 'damaged';
+
 export type ChequeDirection = 'received' | 'issued';
 
 export type ChequeStatus = 'Pending' | 'Cleared' | 'Bounced';
@@ -66,6 +81,7 @@ export interface CompanyProfile {
   defaultTermsDays: number;
   openingCashBalance: number;
   ownerPin: string;
+  maxStaffDiscountPercent?: number;
   preparedByName: string;
   approvedByName: string;
   preparedByLabel: string;
@@ -171,6 +187,7 @@ export interface SalesReturn {
   customerName: string;
   date: string;
   reason: string;
+  condition?: SalesReturnCondition;
   items: LineItem[];
   total: number;
   createdAt: string;

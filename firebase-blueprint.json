@@ -18,6 +18,7 @@
         "defaultTermsDays": { "type": "number" },
         "openingCashBalance": { "type": "number" },
         "ownerPin": { "type": "string", "minLength": 4, "maxLength": 4, "pattern": "^[0-9]{4}$" },
+        "maxStaffDiscountPercent": { "type": "number", "minimum": 0, "maximum": 100 },
         "preparedByName": { "type": "string", "maxLength": 120 },
         "approvedByName": { "type": "string", "maxLength": 120 },
         "preparedByLabel": { "type": "string", "maxLength": 60 },
@@ -196,6 +197,7 @@
         "customerName": { "type": "string", "maxLength": 160 },
         "date": { "type": "string", "maxLength": 20 },
         "reason": { "type": "string", "maxLength": 240 },
+        "condition": { "type": "string", "enum": ["resellable", "damaged"], "maxLength": 20 },
         "items": { "type": "array" },
         "total": { "type": "number" },
         "createdDate": { "type": "string", "maxLength": 40 },
@@ -376,9 +378,38 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Role-based access control (RBAC) user profile linking Firebase Auth users to a workspace as Admin or Staff.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 160 },
+        "role": { "type": "string", "enum": ["admin", "staff"], "maxLength": 16 },
+        "workspaceId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "name",
+        "email",
+        "role",
+        "workspaceId",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "RBAC user role and workspace membership records (PII restricted to the user and their workspace Admin)."
+    },
     "/workspaces/{workspaceId}": {
       "schema": { "$ref": "#/entities/Workspace" },
       "description": "User-owned H.M TRADERS business workspace settings, owner PIN, and cash book opening balance."

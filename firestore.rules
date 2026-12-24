@@ -8,14 +8,10 @@ service cloud.firestore {
     }
 
     // ------------------------------------------------------------------
-    // Hardened Global Primitives
+    // Hardened Global & RBAC Primitives
     // ------------------------------------------------------------------
     function isSignedIn() {
-      return request.auth != null;
-    }
-
-    function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return request.auth != null && request.auth.uid != null;
     }
 
     function incoming() {
@@ -53,19 +49,82 @@ service cloud.firestore {
         && items[0] is map;
     }
 
-    function isWorkspaceOwner(workspaceId) {
-      return isVerifiedUser() && request.auth.uid == workspaceId;
+    function userProfileDoc(uid) {
+      return get(/databases/$(database)/documents/users/$(uid)).data;
+    }
+
+    function hasUserProfile(uid) {
+      return exists(/databases/$(database)/documents/users/$(uid));
+    }
+
+    // Workspace Admin: the workspace owner UID or an active admin profile bound to this workspace
+    function isWorkspaceAdmin(workspaceId) {
+      return isSignedIn()
+        && isValidId(workspaceId)
+        && (
+          request.auth.uid == workspaceId
+          || (
+            hasUserProfile(request.auth.uid)
+            && userProfileDoc(request.auth.uid).role == 'admin'
+            && userProfileDoc(request.auth.uid).active == true
+            && userProfileDoc(request.auth.uid).workspaceId == workspaceId
+          )
+        );
+    }
+
+    // Workspace Staff: an active staff user explicitly bound to this workspace by the Admin
+    function isWorkspaceStaff(workspaceId) {
+      return isSignedIn()
+        && isValidId(workspaceId)
+        && hasUserProfile(request.auth.uid)
+        && userProfileDoc(request.auth.uid).role == 'staff'
+        && userProfileDoc(request.auth.uid).active == true
+        && userProfileDoc(request.auth.uid).workspaceId == workspaceId;
+    }
+
+    function isWorkspaceMember(workspaceId) {
+      return isWorkspaceAdmin(workspaceId) || isWorkspaceStaff(workspaceId);
     }
 
     function hasValidParentWorkspace(workspaceId) {
       return exists(/databases/$(database)/documents/workspaces/$(workspaceId))
-        && get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid;
+        && get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == workspaceId;
+    }
+
+    function workspaceMaxStaffDiscount(workspaceId) {
+      let ws = get(/databases/$(database)/documents/workspaces/$(workspaceId)).data;
+      return ('maxStaffDiscountPercent' in ws && isNonNegNum(ws.maxStaffDiscountPercent))
+        ? ws.maxStaffDiscountPercent
+        : 10;
+    }
+
+    function isWithinStaffDiscountLimit(workspaceId, data) {
+      return data.subTotal == 0
+        || (data.totalDiscount * 100 <= data.subTotal * workspaceMaxStaffDiscount(workspaceId) + 1);
     }
 
     // ------------------------------------------------------------------
     // Entity Validation Blueprints (Anti-Update-Gap)
     // ------------------------------------------------------------------
-    function isValidWorkspace(data) {
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'name', 'email', 'role', 'workspaceId', 'active', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'name', 'email', 'role', 'workspaceId', 'active', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && isNonEmptyStr(data.name, 120)
+        && isStr(data.email, 160)
+        && data.role in ['admin', 'staff']
+        && isValidId(data.workspaceId)
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspace(data, workspaceId) {
       return data.keys().hasAll([
           'ownerId', 'companyName', 'tagline', 'address', 'phones', 'email',
           'defaultTermsDays', 'openingCashBalance', 'ownerPin', 'preparedByName',
@@ -74,12 +133,12 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'ownerId', 'companyName', 'tagline', 'address', 'phones', 'email',
-          'defaultTermsDays', 'openingCashBalance', 'ownerPin', 'preparedByName',
-          'approvedByName', 'preparedByLabel', 'approvedByLabel',
+          'defaultTermsDays', 'openingCashBalance', 'ownerPin', 'maxStaffDiscountPercent',
+          'preparedByName', 'approvedByName', 'preparedByLabel', 'approvedByLabel',
           'createdAt', 'updatedAt'
         ])
         && isValidId(data.ownerId)
-        && data.ownerId == request.auth.uid
+        && data.ownerId == workspaceId
         && isNonEmptyStr(data.companyName, 120)
         && isStr(data.tagline, 180)
         && isStr(data.address, 240)
@@ -88,6 +147,7 @@ service cloud.firestore {
         && isNonNegNum(data.defaultTermsDays)
         && isNum(data.openingCashBalance)
         && data.ownerPin is string && data.ownerPin.size() == 4 && data.ownerPin.matches('^[0-9]{4}$')
+        && (!('maxStaffDiscountPercent' in data) || (isNonNegNum(data.maxStaffDiscountPercent) && data.maxStaffDiscountPercent <= 100))
         && isStr(data.preparedByName, 120)
         && isStr(data.approvedByName, 120)
         && isNonEmptyStr(data.preparedByLabel, 60)
@@ -96,7 +156,7 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function isValidProduct(data) {
+    function isValidProduct(data, workspaceId) {
       return data.keys().hasAll([
           'ownerId', 'code', 'sku', 'name', 'urduName', 'category', 'unit',
           'stockQty', 'costPrice', 'rate', 'lowStockThreshold',
@@ -111,7 +171,7 @@ service cloud.firestore {
           'updatedDate', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.ownerId)
-        && data.ownerId == request.auth.uid
+        && data.ownerId == workspaceId
         && isStr(data.code, 60)
         && isStr(data.sku, 60)
         && isNonEmptyStr(data.name, 160)
@@ -135,7 +195,7 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function isValidParty(data) {
+    function isValidParty(data, workspaceId) {
       return data.keys().hasAll([
           'ownerId', 'accountNo', 'type', 'name', 'urduName', 'contactPerson',
           'phone', 'email', 'address', 'city', 'openingBalance', 'creditLimit',
@@ -147,7 +207,7 @@ service cloud.firestore {
           'creditTermsDays', 'notes', 'createdDate', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.ownerId)
-        && data.ownerId == request.auth.uid
+        && data.ownerId == workspaceId
         && isStr(data.accountNo, 40)
         && data.type in ['customer', 'supplier']
         && isNonEmptyStr(data.name, 160)
@@ -166,7 +226,7 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function isValidInvoice(data) {
+    function isValidInvoice(data, workspaceId) {
       return data.keys().hasAll([
           'ownerId', 'invoiceNo', 'customerId', 'customerAccountNo', 'customerName',
           'customerPhone', 'customerAddress', 'date', 'termsDays', 'dueDate',
@@ -180,7 +240,7 @@ service cloud.firestore {
           'totalInWords', 'notes', 'createdDate', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.ownerId)
-        && data.ownerId == request.auth.uid
+        && data.ownerId == workspaceId
         && isNonEmptyStr(data.invoiceNo, 40)
         && isNonEmptyStr(data.customerId, 128)
         && isStr(data.customerAccountNo, 40)
@@ -202,7 +262,7 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function isValidSalesReturn(data) {
+    function isValidSalesReturn(data, workspaceId) {
       return data.keys().hasAll([
           'ownerId', 'returnNo', 'invoiceId', 'invoiceNo', 'customerId',
           'customerName', 'date', 'reason', 'items', 'total',
@@ -210,11 +270,11 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'ownerId', 'returnNo', 'invoiceId', 'invoiceNo', 'customerId',
-          'customerName', 'date', 'reason', 'items', 'total',
+          'customerName', 'date', 'reason', 'condition', 'items', 'total',
           'createdDate', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.ownerId)
-        && data.ownerId == request.auth.uid
+        && data.ownerId == workspaceId
         && isNonEmptyStr(data.returnNo, 40)
         && isStr(data.invoiceId, 128)
         && isStr(data.invoiceNo, 40)
@@ -222,6 +282,7 @@ service cloud.firestore {
         && isNonEmptyStr(data.customerName, 160)
         && isNonEmptyStr(data.date, 20)
         && isStr(data.reason, 240)
+        && (!('condition' in data) || data.condition in ['resellable', 'damaged'])
         && isValidItemsList(data.items)
         && isNonNegNum(data.total)
         && isStr(data.createdDate, 40)
@@ -229,7 +290,7 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function isValidPurchase(data) {
+    function isValidPurchase(data, workspaceId) {
       return data.keys().hasAll([
           'ownerId', 'billNo', 'supplierId', 'supplierName', 'supplierRefNo',
           'date', 'items', 'subTotal', 'totalDiscount', 'totalTax', 'total',
@@ -241,7 +302,7 @@ service cloud.firestore {
           'notes', 'createdDate', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.ownerId)
-        && data.ownerId == request.auth.uid
+        && data.ownerId == workspaceId
         && isNonEmptyStr(data.billNo, 40)
         && isNonEmptyStr(data.supplierId, 128)
         && isNonEmptyStr(data.supplierName, 160)
@@ -258,7 +319,7 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function isValidPayment(data) {
+    function isValidPayment(data, workspaceId) {
       return data.keys().hasAll([
           'ownerId', 'voucherNo', 'partyId', 'partyType', 'partyName',
           'date', 'amount', 'mode', 'reference', 'notes',
@@ -270,7 +331,7 @@ service cloud.firestore {
           'createdDate', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.ownerId)
-        && data.ownerId == request.auth.uid
+        && data.ownerId == workspaceId
         && isNonEmptyStr(data.voucherNo, 40)
         && isNonEmptyStr(data.partyId, 128)
         && data.partyType in ['customer', 'supplier']
@@ -285,7 +346,7 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function isValidExpense(data) {
+    function isValidExpense(data, workspaceId) {
       return data.keys().hasAll([
           'ownerId', 'voucherNo', 'date', 'category', 'amount', 'mode',
           'description', 'createdDate', 'createdAt', 'updatedAt'
@@ -295,7 +356,7 @@ service cloud.firestore {
           'description', 'createdDate', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.ownerId)
-        && data.ownerId == request.auth.uid
+        && data.ownerId == workspaceId
         && isNonEmptyStr(data.voucherNo, 40)
         && isNonEmptyStr(data.date, 20)
         && data.category in [
@@ -316,7 +377,7 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function isValidCheque(data) {
+    function isValidCheque(data, workspaceId) {
       return data.keys().hasAll([
           'ownerId', 'chequeNo', 'bankName', 'partyId', 'partyType', 'partyName',
           'direction', 'amount', 'issueDate', 'dueDate', 'status', 'remarks',
@@ -328,7 +389,7 @@ service cloud.firestore {
           'bounceReason', 'clearedPaymentId', 'createdDate', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.ownerId)
-        && data.ownerId == request.auth.uid
+        && data.ownerId == workspaceId
         && isNonEmptyStr(data.chequeNo, 60)
         && isNonEmptyStr(data.bankName, 120)
         && isNonEmptyStr(data.partyId, 128)
@@ -348,89 +409,157 @@ service cloud.firestore {
     }
 
     // ------------------------------------------------------------------
-    // Workspace Root & Subcollections
+    // RBAC User Profiles (`/users/{userId}`)
+    // ------------------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isSignedIn()
+        && isValidId(userId)
+        && (
+          request.auth.uid == userId
+          || existing().workspaceId == request.auth.uid
+        );
+
+      allow list: if isSignedIn()
+        && existing().workspaceId == request.auth.uid;
+
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          // Self-bootstrap Admin profile for the user's own workspace
+          (
+            request.auth.uid == userId
+            && incoming().role == 'admin'
+            && incoming().workspaceId == request.auth.uid
+            && incoming().active == true
+          )
+          ||
+          // Workspace Admin creating a Staff profile bound to their workspace
+          (
+            isWorkspaceAdmin(incoming().workspaceId)
+            && incoming().workspaceId == request.auth.uid
+            && incoming().role == 'staff'
+            && incoming().active == true
+          )
+        );
+
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && isWorkspaceAdmin(existing().workspaceId)
+        && existing().workspaceId == request.auth.uid
+        && existing().role == 'staff'
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().role == 'staff'
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'active', 'name', 'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // Workspace Root & Operational Subcollections
     // ------------------------------------------------------------------
     match /workspaces/{workspaceId} {
-      allow get: if isWorkspaceOwner(workspaceId) && isValidId(workspaceId);
+      allow get: if isWorkspaceMember(workspaceId) && isValidId(workspaceId);
       allow list: if false;
 
-      allow create: if isWorkspaceOwner(workspaceId)
+      allow create: if isWorkspaceAdmin(workspaceId)
         && isValidId(workspaceId)
-        && isValidWorkspace(incoming())
+        && isValidWorkspace(incoming(), workspaceId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
-      allow update: if isWorkspaceOwner(workspaceId)
+      allow update: if isWorkspaceAdmin(workspaceId)
         && isValidId(workspaceId)
-        && isValidWorkspace(incoming())
+        && isValidWorkspace(incoming(), workspaceId)
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'companyName', 'tagline', 'address', 'phones', 'email',
-          'defaultTermsDays', 'openingCashBalance', 'ownerPin', 'preparedByName',
-          'approvedByName', 'preparedByLabel', 'approvedByLabel', 'updatedAt'
+          'defaultTermsDays', 'openingCashBalance', 'ownerPin', 'maxStaffDiscountPercent',
+          'preparedByName', 'approvedByName', 'preparedByLabel', 'approvedByLabel', 'updatedAt'
         ]);
 
       allow delete: if false;
 
       match /products/{productId} {
-        allow get: if isWorkspaceOwner(workspaceId) && isValidId(productId) && hasValidParentWorkspace(workspaceId);
-        allow list: if isWorkspaceOwner(workspaceId) && existing().ownerId == request.auth.uid && hasValidParentWorkspace(workspaceId);
+        allow get: if isWorkspaceMember(workspaceId) && isValidId(productId) && hasValidParentWorkspace(workspaceId);
+        allow list: if isWorkspaceMember(workspaceId) && existing().ownerId == workspaceId && hasValidParentWorkspace(workspaceId);
 
-        allow create: if isWorkspaceOwner(workspaceId)
+        allow create: if isWorkspaceAdmin(workspaceId)
           && isValidId(productId)
-          && isValidProduct(incoming())
+          && isValidProduct(incoming(), workspaceId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && hasValidParentWorkspace(workspaceId);
 
-        allow update: if isWorkspaceOwner(workspaceId)
-          && isValidId(productId)
-          && isValidProduct(incoming())
+        allow update: if isValidId(productId)
+          && isValidProduct(incoming(), workspaceId)
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && hasValidParentWorkspace(workspaceId)
           && (
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'code', 'sku', 'name', 'urduName', 'brand', 'packing', 'category', 'unit',
-              'stockQty', 'costPrice', 'rate', 'lowStockThreshold',
-              'trackQuantity', 'defaultSaleDiscount', 'defaultPurchaseDiscount',
-              'preferredSupplierId', 'kgPerPcs',
-              'thumbnailDataUrl',
-              'updatedDate', 'updatedAt'
-            ])
+            (
+              isWorkspaceAdmin(workspaceId)
+              && (
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'code', 'sku', 'name', 'urduName', 'brand', 'packing', 'category', 'unit',
+                  'stockQty', 'costPrice', 'rate', 'lowStockThreshold',
+                  'trackQuantity', 'defaultSaleDiscount', 'defaultPurchaseDiscount',
+                  'preferredSupplierId', 'kgPerPcs',
+                  'thumbnailDataUrl',
+                  'updatedDate', 'updatedAt'
+                ])
+                ||
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'stockQty', 'updatedDate', 'updatedAt'
+                ])
+                ||
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'trackQuantity', 'updatedDate', 'updatedAt'
+                ])
+              )
+            )
             ||
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'stockQty', 'updatedDate', 'updatedAt'
-            ])
-            ||
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'trackQuantity', 'updatedDate', 'updatedAt'
-            ])
+            (
+              // Active Staff may ONLY update stockQty via billing, stock-in, or resellable returns
+              isWorkspaceStaff(workspaceId)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'stockQty', 'updatedDate', 'updatedAt'
+              ])
+            )
           );
 
-        allow delete: if isWorkspaceOwner(workspaceId)
+        allow delete: if isWorkspaceAdmin(workspaceId)
           && isValidId(productId)
-          && existing().ownerId == request.auth.uid
+          && existing().ownerId == workspaceId
           && hasValidParentWorkspace(workspaceId);
       }
 
       match /parties/{partyId} {
-        allow get: if isWorkspaceOwner(workspaceId) && isValidId(partyId) && hasValidParentWorkspace(workspaceId);
-        allow list: if isWorkspaceOwner(workspaceId) && existing().ownerId == request.auth.uid && hasValidParentWorkspace(workspaceId);
+        allow get: if isWorkspaceMember(workspaceId) && isValidId(partyId) && hasValidParentWorkspace(workspaceId);
+        allow list: if isWorkspaceMember(workspaceId) && existing().ownerId == workspaceId && hasValidParentWorkspace(workspaceId);
 
-        allow create: if isWorkspaceOwner(workspaceId)
+        allow create: if isWorkspaceMember(workspaceId)
           && isValidId(partyId)
-          && isValidParty(incoming())
+          && isValidParty(incoming(), workspaceId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && hasValidParentWorkspace(workspaceId);
 
-        allow update: if isWorkspaceOwner(workspaceId)
+        allow update: if isWorkspaceAdmin(workspaceId)
           && isValidId(partyId)
-          && isValidParty(incoming())
+          && isValidParty(incoming(), workspaceId)
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
@@ -441,26 +570,32 @@ service cloud.firestore {
             'creditTermsDays', 'notes', 'updatedAt'
           ]);
 
-        allow delete: if isWorkspaceOwner(workspaceId)
+        allow delete: if isWorkspaceAdmin(workspaceId)
           && isValidId(partyId)
-          && existing().ownerId == request.auth.uid
+          && existing().ownerId == workspaceId
           && hasValidParentWorkspace(workspaceId);
       }
 
       match /invoices/{invoiceId} {
-        allow get: if isWorkspaceOwner(workspaceId) && isValidId(invoiceId) && hasValidParentWorkspace(workspaceId);
-        allow list: if isWorkspaceOwner(workspaceId) && existing().ownerId == request.auth.uid && hasValidParentWorkspace(workspaceId);
+        allow get: if isWorkspaceMember(workspaceId) && isValidId(invoiceId) && hasValidParentWorkspace(workspaceId);
+        allow list: if isWorkspaceMember(workspaceId) && existing().ownerId == workspaceId && hasValidParentWorkspace(workspaceId);
 
-        allow create: if isWorkspaceOwner(workspaceId)
-          && isValidId(invoiceId)
-          && isValidInvoice(incoming())
+        allow create: if isValidId(invoiceId)
+          && isValidInvoice(incoming(), workspaceId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
-          && hasValidParentWorkspace(workspaceId);
+          && hasValidParentWorkspace(workspaceId)
+          && (
+            isWorkspaceAdmin(workspaceId)
+            || (
+              isWorkspaceStaff(workspaceId)
+              && isWithinStaffDiscountLimit(workspaceId, incoming())
+            )
+          );
 
-        allow update: if isWorkspaceOwner(workspaceId)
+        allow update: if isWorkspaceAdmin(workspaceId)
           && isValidId(invoiceId)
-          && isValidInvoice(incoming())
+          && isValidInvoice(incoming(), workspaceId)
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
@@ -472,102 +607,102 @@ service cloud.firestore {
             'totalInWords', 'notes', 'updatedAt'
           ]);
 
-        allow delete: if isWorkspaceOwner(workspaceId)
+        allow delete: if isWorkspaceAdmin(workspaceId)
           && isValidId(invoiceId)
-          && existing().ownerId == request.auth.uid
+          && existing().ownerId == workspaceId
           && hasValidParentWorkspace(workspaceId);
       }
 
       match /salesReturns/{returnId} {
-        allow get: if isWorkspaceOwner(workspaceId) && isValidId(returnId) && hasValidParentWorkspace(workspaceId);
-        allow list: if isWorkspaceOwner(workspaceId) && existing().ownerId == request.auth.uid && hasValidParentWorkspace(workspaceId);
+        allow get: if isWorkspaceMember(workspaceId) && isValidId(returnId) && hasValidParentWorkspace(workspaceId);
+        allow list: if isWorkspaceMember(workspaceId) && existing().ownerId == workspaceId && hasValidParentWorkspace(workspaceId);
 
-        allow create: if isWorkspaceOwner(workspaceId)
+        allow create: if isWorkspaceMember(workspaceId)
           && isValidId(returnId)
-          && isValidSalesReturn(incoming())
+          && isValidSalesReturn(incoming(), workspaceId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && hasValidParentWorkspace(workspaceId);
 
         allow update: if false;
 
-        allow delete: if isWorkspaceOwner(workspaceId)
+        allow delete: if isWorkspaceAdmin(workspaceId)
           && isValidId(returnId)
-          && existing().ownerId == request.auth.uid
+          && existing().ownerId == workspaceId
           && hasValidParentWorkspace(workspaceId);
       }
 
       match /purchases/{purchaseId} {
-        allow get: if isWorkspaceOwner(workspaceId) && isValidId(purchaseId) && hasValidParentWorkspace(workspaceId);
-        allow list: if isWorkspaceOwner(workspaceId) && existing().ownerId == request.auth.uid && hasValidParentWorkspace(workspaceId);
+        allow get: if isWorkspaceMember(workspaceId) && isValidId(purchaseId) && hasValidParentWorkspace(workspaceId);
+        allow list: if isWorkspaceMember(workspaceId) && existing().ownerId == workspaceId && hasValidParentWorkspace(workspaceId);
 
-        allow create: if isWorkspaceOwner(workspaceId)
+        allow create: if isWorkspaceMember(workspaceId)
           && isValidId(purchaseId)
-          && isValidPurchase(incoming())
+          && isValidPurchase(incoming(), workspaceId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && hasValidParentWorkspace(workspaceId);
 
         allow update: if false;
 
-        allow delete: if isWorkspaceOwner(workspaceId)
+        allow delete: if isWorkspaceAdmin(workspaceId)
           && isValidId(purchaseId)
-          && existing().ownerId == request.auth.uid
+          && existing().ownerId == workspaceId
           && hasValidParentWorkspace(workspaceId);
       }
 
       match /payments/{paymentId} {
-        allow get: if isWorkspaceOwner(workspaceId) && isValidId(paymentId) && hasValidParentWorkspace(workspaceId);
-        allow list: if isWorkspaceOwner(workspaceId) && existing().ownerId == request.auth.uid && hasValidParentWorkspace(workspaceId);
+        allow get: if isWorkspaceMember(workspaceId) && isValidId(paymentId) && hasValidParentWorkspace(workspaceId);
+        allow list: if isWorkspaceMember(workspaceId) && existing().ownerId == workspaceId && hasValidParentWorkspace(workspaceId);
 
-        allow create: if isWorkspaceOwner(workspaceId)
+        allow create: if isWorkspaceMember(workspaceId)
           && isValidId(paymentId)
-          && isValidPayment(incoming())
+          && isValidPayment(incoming(), workspaceId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && hasValidParentWorkspace(workspaceId);
 
         allow update: if false;
 
-        allow delete: if isWorkspaceOwner(workspaceId)
+        allow delete: if isWorkspaceAdmin(workspaceId)
           && isValidId(paymentId)
-          && existing().ownerId == request.auth.uid
+          && existing().ownerId == workspaceId
           && hasValidParentWorkspace(workspaceId);
       }
 
       match /expenses/{expenseId} {
-        allow get: if isWorkspaceOwner(workspaceId) && isValidId(expenseId) && hasValidParentWorkspace(workspaceId);
-        allow list: if isWorkspaceOwner(workspaceId) && existing().ownerId == request.auth.uid && hasValidParentWorkspace(workspaceId);
+        allow get: if isWorkspaceMember(workspaceId) && isValidId(expenseId) && hasValidParentWorkspace(workspaceId);
+        allow list: if isWorkspaceMember(workspaceId) && existing().ownerId == workspaceId && hasValidParentWorkspace(workspaceId);
 
-        allow create: if isWorkspaceOwner(workspaceId)
+        allow create: if isWorkspaceMember(workspaceId)
           && isValidId(expenseId)
-          && isValidExpense(incoming())
+          && isValidExpense(incoming(), workspaceId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && hasValidParentWorkspace(workspaceId);
 
         allow update: if false;
 
-        allow delete: if isWorkspaceOwner(workspaceId)
+        allow delete: if isWorkspaceAdmin(workspaceId)
           && isValidId(expenseId)
-          && existing().ownerId == request.auth.uid
+          && existing().ownerId == workspaceId
           && hasValidParentWorkspace(workspaceId);
       }
 
       match /cheques/{chequeId} {
-        allow get: if isWorkspaceOwner(workspaceId) && isValidId(chequeId) && hasValidParentWorkspace(workspaceId);
-        allow list: if isWorkspaceOwner(workspaceId) && existing().ownerId == request.auth.uid && hasValidParentWorkspace(workspaceId);
+        allow get: if isWorkspaceMember(workspaceId) && isValidId(chequeId) && hasValidParentWorkspace(workspaceId);
+        allow list: if isWorkspaceMember(workspaceId) && existing().ownerId == workspaceId && hasValidParentWorkspace(workspaceId);
 
-        allow create: if isWorkspaceOwner(workspaceId)
+        allow create: if isWorkspaceMember(workspaceId)
           && isValidId(chequeId)
-          && isValidCheque(incoming())
+          && isValidCheque(incoming(), workspaceId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && hasValidParentWorkspace(workspaceId);
 
-        allow update: if isWorkspaceOwner(workspaceId)
+        allow update: if isWorkspaceAdmin(workspaceId)
           && isValidId(chequeId)
-          && isValidCheque(incoming())
+          && isValidCheque(incoming(), workspaceId)
           && existing().status == 'Pending'
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
@@ -582,9 +717,9 @@ service cloud.firestore {
               && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'bounceReason', 'updatedAt']))
           );
 
-        allow delete: if isWorkspaceOwner(workspaceId)
+        allow delete: if isWorkspaceAdmin(workspaceId)
           && isValidId(chequeId)
-          && existing().ownerId == request.auth.uid
+          && existing().ownerId == workspaceId
           && hasValidParentWorkspace(workspaceId);
       }
     }

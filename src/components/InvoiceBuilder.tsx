@@ -1,7 +1,15 @@
 import { useMemo, useRef, useState } from 'react';
 import { ArrowLeft, History, Plus, ScanLine, Trash2 } from 'lucide-react';
-import type { CompanyProfile, Invoice, Party, Product } from '../types/models';
-import type { CreateInvoiceInput, LineItemDraft } from '../store/stateActions';
+import type { AppAccessMode, CompanyProfile, Invoice, Party, PaymentMode, Product } from '../types/models';
+import {
+  validateStockForInvoice,
+  type CreateInvoiceInput,
+  type LineItemDraft,
+} from '../store/stateActions';
+import {
+  normalizeMaxStaffDiscount,
+  validateInvoiceDiscountForRole,
+} from '../utils/accessControl';
 import {
   calculateDiscountAmount,
   calculateDocumentTotals,
@@ -11,6 +19,7 @@ import {
   formatCurrency,
   formatFixedAmount,
   getTodayIso,
+  roundMoney,
 } from '../utils/calculations';
 import { numberToWords } from '../utils/numberToWords';
 import { getCustomerLastRates } from '../utils/pricing';
@@ -29,6 +38,7 @@ interface InvoiceBuilderProps {
   products: Product[];
   invoices: Invoice[];
   nextInvoiceNo: string;
+  accessMode?: AppAccessMode;
   initialCustomerId?: string | null;
   editingInvoice?: Invoice | null;
   onScanBillPhoto?: () => void;
@@ -58,6 +68,7 @@ export function InvoiceBuilder({
   products,
   invoices,
   nextInvoiceNo,
+  accessMode = 'owner',
   initialCustomerId,
   editingInvoice,
   onScanBillPhoto,
@@ -87,6 +98,8 @@ export function InvoiceBuilder({
       : [createEmptyRow()],
   );
   const [notes, setNotes] = useState(editingInvoice?.notes ?? '');
+  const [cashReceivedInput, setCashReceivedInput] = useState('');
+  const [paymentMode, setPaymentMode] = useState<PaymentMode>('Cash');
   const [error, setError] = useState('');
 
   const productInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
@@ -97,6 +110,19 @@ export function InvoiceBuilder({
   const totals = useMemo(() => calculateDocumentTotals(rows), [rows]);
   const totalInWords = useMemo(() => numberToWords(totals.total), [totals.total]);
   const selectedCustomer = customers.find((c) => c.id === customerId);
+  const maxStaffDiscount = normalizeMaxStaffDiscount(company.maxStaffDiscountPercent);
+  const discountValidation = useMemo(
+    () =>
+      validateInvoiceDiscountForRole(
+        totals.subTotal,
+        totals.totalDiscount,
+        accessMode,
+        maxStaffDiscount,
+      ),
+    [totals.subTotal, totals.totalDiscount, accessMode, maxStaffDiscount],
+  );
+  const cashReceivedNow = roundMoney(Math.max(0, Number(cashReceivedInput) || 0));
+  const remainingUdhaar = roundMoney(Math.max(0, totals.total - cashReceivedNow));
 
   // Remember last selling rate per customer
   const customerLastRates = useMemo(
@@ -200,11 +226,47 @@ export function InvoiceBuilder({
       setError('Please select a customer before saving.');
       return;
     }
-    const validRows = rows.filter((r) => r.productName.trim() !== '' && r.quantity > 0);
-    if (validRows.length === 0) {
+    const enteredRows = rows.filter((r) => r.productName.trim() !== '');
+    if (enteredRows.length === 0) {
       setError('Add at least one item with a product name and quantity greater than 0.');
       return;
     }
+    for (const r of enteredRows) {
+      if (!Number.isFinite(r.quantity) || r.quantity <= 0) {
+        setError(`Quantity for "${r.productName}" must be greater than 0.`);
+        return;
+      }
+      if (!Number.isFinite(r.rate) || r.rate < 0) {
+        setError(`Rate for "${r.productName}" cannot be negative.`);
+        return;
+      }
+    }
+
+    // Strictly block overselling tracked products
+    const stockErrors = validateStockForInvoice(
+      products,
+      enteredRows,
+      editingInvoice?.items ?? [],
+    );
+    if (stockErrors.length > 0) {
+      const first = stockErrors[0];
+      setError(
+        `Cannot save — insufficient stock for "${first.productName}": requested ${first.requestedQty} ${first.unit}, only ${first.availableQty} ${first.unit} available.`,
+      );
+      return;
+    }
+
+    // Enforce Staff max discount percentage
+    if (!discountValidation.ok) {
+      setError(discountValidation.error || 'Discount exceeds permitted limit.');
+      return;
+    }
+
+    if (!isEditing && cashReceivedNow > totals.total + 0.01) {
+      setError('Cash received now cannot exceed the invoice total.');
+      return;
+    }
+
     setError('');
     onSave({
       invoiceNo,
@@ -212,8 +274,13 @@ export function InvoiceBuilder({
       date,
       termsDays: numericTerms,
       dueDate,
-      items: validRows,
+      items: enteredRows,
       notes,
+      ...(!isEditing && cashReceivedNow > 0
+        ? { cashReceivedNow, paymentMode }
+        : {}),
+      accessMode,
+      maxStaffDiscountPercent: maxStaffDiscount,
     });
   };
 
@@ -497,8 +564,11 @@ export function InvoiceBuilder({
                         </p>
                       )}
                       {exceedsStock && stockProduct && (
-                        <p className="mt-1 text-xs font-medium text-amber-700 dark:text-amber-400">
-                          Only {availableStock} {stockProduct.unit} currently available
+                        <p
+                          data-testid="oversell-warning"
+                          className="mt-1 text-xs font-semibold text-red-700 dark:text-red-400"
+                        >
+                          Insufficient stock — only {availableStock} {stockProduct.unit} available (overselling blocked)
                         </p>
                       )}
                     </td>
@@ -638,16 +708,89 @@ export function InvoiceBuilder({
             </div>
             {totals.totalDiscount > 0 && (
               <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
-                <span>Total Discount</span>
-                <span className="font-mono text-slate-900 tabular-nums dark:text-slate-100">
+                <span>
+                  Total Discount ({discountValidation.effectivePercent.toFixed(1)}%)
+                </span>
+                <span
+                  className={`font-mono tabular-nums ${
+                    discountValidation.ok
+                      ? 'text-slate-900 dark:text-slate-100'
+                      : 'font-semibold text-red-700 dark:text-red-400'
+                  }`}
+                >
                   -{formatFixedAmount(totals.totalDiscount)}
                 </span>
+              </div>
+            )}
+            {accessMode === 'staff' && (
+              <div className="flex items-center justify-between rounded border border-amber-200 bg-amber-50/70 px-2.5 py-1.5 text-[11px] text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-200">
+                <span>Staff Max Discount Limit</span>
+                <span className="font-mono font-semibold">{maxStaffDiscount}%</span>
               </div>
             )}
             <div className="flex items-center justify-between border-t border-slate-200 pt-3 text-lg font-bold text-slate-900 dark:border-slate-800 dark:text-slate-100">
               <span>Total</span>
               <span className="font-mono tabular-nums">Rs. {formatFixedAmount(totals.total)}</span>
             </div>
+
+            {!isEditing && (
+              <div className="space-y-2 rounded-md border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-800/40">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="inv-cash-received"
+                    className="text-xs font-medium text-slate-700 dark:text-slate-300"
+                  >
+                    Cash / Received Now (Rs.)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setCashReceivedInput(String(totals.total))}
+                    className="text-[11px] font-semibold text-blue-700 hover:underline dark:text-blue-400"
+                  >
+                    Full Cash
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <input
+                    id="inv-cash-received"
+                    data-testid="inv-cash-received-input"
+                    type="number"
+                    min="0"
+                    max={totals.total}
+                    step="any"
+                    value={cashReceivedInput}
+                    onChange={(e) => setCashReceivedInput(e.target.value)}
+                    placeholder="0 = Full Udhaar"
+                    className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-right font-mono text-xs text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  />
+                  <select
+                    aria-label="Payment mode for received amount"
+                    value={paymentMode}
+                    onChange={(e) => setPaymentMode(e.target.value as PaymentMode)}
+                    className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  >
+                    <option value="Cash">Cash</option>
+                    <option value="Bank Transfer">Bank Transfer</option>
+                    <option value="Cheque">Cheque</option>
+                  </select>
+                </div>
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-slate-500 dark:text-slate-400">
+                    Remaining Credit (Udhaar)
+                  </span>
+                  <span
+                    data-testid="inv-remaining-udhaar"
+                    className={`font-mono font-semibold tabular-nums ${
+                      remainingUdhaar > 0
+                        ? 'text-amber-700 dark:text-amber-400'
+                        : 'text-emerald-700 dark:text-emerald-400'
+                    }`}
+                  >
+                    {remainingUdhaar > 0 ? `Rs. ${formatFixedAmount(remainingUdhaar)}` : 'Paid in Full'}
+                  </span>
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="mt-6 flex items-center justify-end gap-3">
@@ -660,6 +803,7 @@ export function InvoiceBuilder({
             </button>
             <button
               type="submit"
+              data-testid="invoice-submit-btn"
               className="rounded-md bg-blue-700 px-5 py-2 text-sm font-medium text-white hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500"
             >
               {isEditing ? 'Update & Preview' : 'Save & Preview'}

@@ -16,15 +16,27 @@ import type {
   ProductCategory,
   Purchase,
   SalesReturn,
+  UserProfile,
   ViewId,
 } from './types/models';
 import { localStorageRepository } from './store/repository';
 import {
   checkWorkspaceExists,
+  createCleanCloudWorkspace,
   subscribeWorkspaceCloud,
   syncStateDeltaToCloud,
-  uploadFullWorkspaceToCloud,
 } from './store/cloudSync';
+import { ensureUserProfile } from './store/firebaseUsers';
+import {
+  commitInvoiceTransaction,
+  commitPurchaseTransaction,
+  commitSalesReturnTransaction,
+} from './store/firestoreTransactions';
+import {
+  restoreFirestoreEnvelopeToCloud,
+  restoreLegacyStateToCloud,
+  wipeWorkspaceOperationalData,
+} from './store/firestoreAdminOps';
 import {
   applyBulkPriceUpdate,
   bulkSetTrackQuantity,
@@ -60,7 +72,8 @@ import {
   type PaymentInput,
   type ProductInput,
 } from './store/stateActions';
-import { getRolePermissions } from './utils/accessControl';
+import { getRolePermissions, resolveEffectiveAccessMode } from './utils/accessControl';
+import type { ValidatedBackupResult } from './utils/firestoreBackupCodec';
 import type { ParsedProductImportRow } from './utils/productImport';
 import type { BulkPriceMode, BulkPriceRounding } from './utils/pricing';
 import { computePartyBalance, createId, formatCurrency, getStockStatus } from './utils/calculations';
@@ -86,6 +99,8 @@ import { ExpenseModal } from './components/ExpenseModal';
 import { PaymentModal } from './components/PaymentModal';
 import { PartyModal } from './components/PartyModal';
 import { SettingsModal } from './components/SettingsModal';
+import { AuthAccountModal } from './components/AuthAccountModal';
+import { QuickStartGuideModal } from './components/QuickStartGuideModal';
 import { PinUnlockModal } from './components/PinUnlockModal';
 import {
   OverdueReminderModal,
@@ -113,19 +128,25 @@ export function App() {
   const [theme, setTheme] = useState<ThemeMode>(() => loadThemePreference());
   const [activeView, setActiveView] = useState<ViewId>('dashboard');
   const [accessMode, setAccessMode] = useState<AppAccessMode>('owner');
-  const perms = getRolePermissions(accessMode);
 
   // Offline-first PWA & Cloud Sync state
   const isOnline = useOnlineStatus();
   const pwa = usePWAInstall();
   const [cloudUser, setCloudUser] = useState<User | null>(null);
+  const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [cloudSyncState, setCloudSyncState] = useState<CloudSyncState>('offline');
   const [hasPendingOfflineWrites, setHasPendingOfflineWrites] = useState(false);
   const stateRef = useRef<AppState>(state);
   const prevStateRef = useRef<AppState>(state);
   const knownPathsRef = useRef<Set<string>>(new Set());
   const isApplyingRemoteRef = useRef(false);
+  const skipNextDeltaSyncRef = useRef(false);
   const cloudReadyRef = useRef(false);
+
+  const effectiveAccessMode = resolveEffectiveAccessMode(accessMode, userProfile);
+  const activeWorkspaceId = userProfile?.workspaceId ?? cloudUser?.uid ?? null;
+  const canToggleAccessMode = userProfile?.role !== 'staff';
+  const perms = getRolePermissions(effectiveAccessMode, state.company.maxStaffDiscountPercent);
 
   // Sub-view states
   const [salesMode, setSalesMode] = useState<SalesSubView>('list');
@@ -156,6 +177,8 @@ export function App() {
   const [editingParty, setEditingParty] = useState<Party | null>(null);
   const [partyDefaultType, setPartyDefaultType] = useState<PartyType>('customer');
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [quickStartOpen, setQuickStartOpen] = useState(false);
   const [pinModalOpen, setPinModalOpen] = useState(false);
   const [chequeModalOpen, setChequeModalOpen] = useState(false);
   const [chequeDefaultPartyId, setChequeDefaultPartyId] = useState<string | undefined>(undefined);
@@ -172,7 +195,11 @@ export function App() {
   }, []);
 
   const handleToggleAccessMode = useCallback(() => {
-    if (accessMode === 'owner') {
+    if (!canToggleAccessMode) {
+      showToast('Signed in with a Staff Account. Admin access requires an Owner account.', 'error');
+      return;
+    }
+    if (effectiveAccessMode === 'owner') {
       setAccessMode('staff');
       setSettingsOpen(false);
       setBulkPriceOpen(false);
@@ -184,7 +211,7 @@ export function App() {
     } else {
       setPinModalOpen(true);
     }
-  }, [accessMode, salesMode, showToast]);
+  }, [canToggleAccessMode, effectiveAccessMode, salesMode, showToast]);
 
   useEffect(() => {
     if (!toast) return;
@@ -203,22 +230,39 @@ export function App() {
       return;
     }
 
+    if (skipNextDeltaSyncRef.current) {
+      skipNextDeltaSyncRef.current = false;
+      prevStateRef.current = state;
+      return;
+    }
+
     const previous = prevStateRef.current;
     prevStateRef.current = state;
 
-    if (cloudUser && cloudReadyRef.current && previous !== state) {
+    if (cloudUser && activeWorkspaceId && cloudReadyRef.current && previous !== state) {
+      const role = userProfile?.role ?? 'admin';
       if (!navigator.onLine) {
         setHasPendingOfflineWrites(true);
         setCloudSyncState('offline');
         // Queue writes into Firestore's persistentLocalCache so they auto-sync on reconnect
-        void syncStateDeltaToCloud(cloudUser.uid, previous, state, knownPathsRef.current).catch(
-          () => {
-            // Safely preserved in localStorage & Firestore local cache until back online
-          },
-        );
+        void syncStateDeltaToCloud(
+          activeWorkspaceId,
+          previous,
+          state,
+          knownPathsRef.current,
+          role,
+        ).catch(() => {
+          // Safely preserved in localStorage & Firestore local cache until back online
+        });
       } else {
         setCloudSyncState('syncing');
-        void syncStateDeltaToCloud(cloudUser.uid, previous, state, knownPathsRef.current)
+        void syncStateDeltaToCloud(
+          activeWorkspaceId,
+          previous,
+          state,
+          knownPathsRef.current,
+          role,
+        )
           .then(() => {
             setHasPendingOfflineWrites(false);
             setCloudSyncState('synced');
@@ -228,7 +272,7 @@ export function App() {
           });
       }
     }
-  }, [state, cloudUser]);
+  }, [state, cloudUser, activeWorkspaceId, userProfile]);
 
   // Flush queued Firestore offline writes automatically when internet connectivity returns
   useEffect(() => {
@@ -267,22 +311,50 @@ export function App() {
       setCloudUser(user);
 
       if (!user) {
+        setUserProfile(null);
         setCloudSyncState('offline');
         return;
       }
 
       setCloudSyncState('syncing');
       try {
-        const exists = await checkWorkspaceExists(user.uid);
+        const profile = await ensureUserProfile(user);
+        if (!active) return;
+
+        if (!profile.active) {
+          await signOut(auth);
+          setUserProfile(null);
+          setCloudSyncState('offline');
+          showToast('This account has been deactivated by the workspace owner.', 'error');
+          return;
+        }
+
+        setUserProfile(profile);
+        if (profile.role === 'staff') {
+          setAccessMode('staff');
+          setSettingsOpen(false);
+          setBulkPriceOpen(false);
+          setImportModalOpen(false);
+        }
+
+        const wsId = profile.workspaceId;
+        const exists = await checkWorkspaceExists(wsId);
         if (!active) return;
 
         if (!exists) {
-          await uploadFullWorkspaceToCloud(user.uid, stateRef.current, knownPathsRef.current);
-          if (!active) return;
+          if (profile.role === 'admin') {
+            // Production handover safeguard: create clean company root doc WITHOUT auto-seeding dummy data
+            await createCleanCloudWorkspace(wsId, stateRef.current.company, knownPathsRef.current);
+            if (!active) return;
+          } else {
+            setCloudSyncState('error');
+            showToast('Owner workspace is not initialized yet. Ask the shop owner to sign in first.', 'error');
+            return;
+          }
         }
 
         unsubCloud = subscribeWorkspaceCloud(
-          user.uid,
+          wsId,
           {
             logoDataUrl: stateRef.current.company.logoDataUrl,
             letterheadDataUrl: stateRef.current.company.letterheadDataUrl,
@@ -301,8 +373,15 @@ export function App() {
             setCloudSyncState('error');
           },
         );
-      } catch {
+      } catch (err) {
         if (!active) return;
+        if (err instanceof Error && err.message.toLowerCase().includes('deactivated')) {
+          await signOut(auth).catch(() => undefined);
+          setUserProfile(null);
+          setCloudSyncState('offline');
+          showToast(err.message, 'error');
+          return;
+        }
         setCloudSyncState('error');
       }
     });
@@ -312,7 +391,7 @@ export function App() {
       unsubAuth();
       if (unsubCloud) unsubCloud();
     };
-  }, []);
+  }, [showToast]);
 
   const handleSignInCloud = useCallback(async () => {
     try {
@@ -587,15 +666,32 @@ export function App() {
     );
   };
 
-  // Invoice & Sales Return actions
-  const handleCreateInvoice = (input: CreateInvoiceInput) => {
+  // Invoice & Sales Return actions (atomic Firestore transactions when online + cloud-connected)
+  const handleCreateInvoice = async (input: CreateInvoiceInput) => {
     try {
-      const { state: next, invoice } = createInvoice(state, input);
+      const { state: next, invoice, payment } = createInvoice(stateRef.current, {
+        ...input,
+        accessMode: effectiveAccessMode,
+        maxStaffDiscountPercent: stateRef.current.company.maxStaffDiscountPercent,
+      });
+
+      if (cloudUser && activeWorkspaceId && cloudReadyRef.current && navigator.onLine) {
+        setCloudSyncState('syncing');
+        await commitInvoiceTransaction(activeWorkspaceId, invoice, payment, knownPathsRef.current);
+        skipNextDeltaSyncRef.current = true;
+        setCloudSyncState('synced');
+      }
+
       setState(next);
       setSelectedInvoiceId(invoice.id);
       setSalesMode('preview');
-      showToast(`Saved Inv No. ${invoice.invoiceNo} and updated stock`);
+      showToast(
+        payment
+          ? `Saved Inv No. ${invoice.invoiceNo} · Received ${formatCurrency(payment.amount)} (${payment.mode})`
+          : `Saved Inv No. ${invoice.invoiceNo} and updated stock`,
+      );
     } catch (err) {
+      if (cloudUser && activeWorkspaceId) setCloudSyncState('synced');
       showToast(err instanceof Error ? err.message : 'Could not save invoice.', 'error');
     }
   };
@@ -628,15 +724,27 @@ export function App() {
     });
   };
 
-  const handleCreateSalesReturn = (input: CreateSalesReturnInput) => {
+  const handleCreateSalesReturn = async (input: CreateSalesReturnInput) => {
     try {
-      const { state: next, salesReturn } = createSalesReturn(state, input);
+      const { state: next, salesReturn } = createSalesReturn(stateRef.current, input);
+
+      if (cloudUser && activeWorkspaceId && cloudReadyRef.current && navigator.onLine) {
+        setCloudSyncState('syncing');
+        await commitSalesReturnTransaction(activeWorkspaceId, salesReturn, knownPathsRef.current);
+        skipNextDeltaSyncRef.current = true;
+        setCloudSyncState('synced');
+      }
+
       setState(next);
       setReturnInvoice(null);
+      const isDamaged = salesReturn.condition === 'damaged';
       showToast(
-        `Saved ${salesReturn.returnNo} (${formatCurrency(salesReturn.total)}) and restocked items`,
+        isDamaged
+          ? `Saved ${salesReturn.returnNo} (${formatCurrency(salesReturn.total)}) — Damaged (credited customer, stock unchanged)`
+          : `Saved ${salesReturn.returnNo} (${formatCurrency(salesReturn.total)}) and restocked items`,
       );
     } catch (err) {
+      if (cloudUser && activeWorkspaceId) setCloudSyncState('synced');
       showToast(err instanceof Error ? err.message : 'Could not save sales return.', 'error');
     }
   };
@@ -644,7 +752,10 @@ export function App() {
   const handleDeleteSalesReturn = (salesReturn: SalesReturn) => {
     setPendingConfirm({
       title: `Delete ${salesReturn.returnNo}?`,
-      message: `Removing this credit note (${formatCurrency(salesReturn.total)}) for ${salesReturn.customerName} will reverse its stock restock.`,
+      message:
+        salesReturn.condition === 'damaged'
+          ? `Removing this damaged return credit note (${formatCurrency(salesReturn.total)}) for ${salesReturn.customerName} will reverse the customer credit.`
+          : `Removing this credit note (${formatCurrency(salesReturn.total)}) for ${salesReturn.customerName} will reverse its stock restock.`,
       confirmLabel: 'Delete Return',
       destructive: true,
       action: () => {
@@ -655,16 +766,30 @@ export function App() {
     });
   };
 
-  // Purchase actions
-  const handleCreatePurchase = (input: CreatePurchaseInput) => {
+  // Purchase actions (atomic Firestore transaction when online + cloud-connected)
+  const handleCreatePurchase = async (input: CreatePurchaseInput) => {
     try {
-      const { state: next, purchase } = createPurchase(state, input);
+      const { state: next, purchase } = createPurchase(stateRef.current, input);
+
+      if (cloudUser && activeWorkspaceId && cloudReadyRef.current && navigator.onLine) {
+        setCloudSyncState('syncing');
+        await commitPurchaseTransaction(
+          activeWorkspaceId,
+          purchase,
+          knownPathsRef.current,
+          perms.canViewCostPrice,
+        );
+        skipNextDeltaSyncRef.current = true;
+        setCloudSyncState('synced');
+      }
+
       setState(next);
       setShowPurchaseForm(false);
       setPrefillPurchaseProducts([]);
       setPurchaseInitialSupplierId(null);
       showToast(`Recorded ${purchase.billNo} and added stock`);
     } catch (err) {
+      if (cloudUser && activeWorkspaceId) setCloudSyncState('synced');
       showToast(err instanceof Error ? err.message : 'Could not record purchase.', 'error');
     }
   };
@@ -816,23 +941,74 @@ export function App() {
     });
   };
 
-  // Backup restore & reset
-  const handleRestoreBackup = (restored: AppState) => {
+  // Verified Full Backup Restore & Admin Wipe Demo Data
+  const handleRestoreValidatedBackup = async (
+    validated: Extract<ValidatedBackupResult, { ok: true }>,
+  ): Promise<void> => {
+    const cloudOnline = Boolean(cloudUser && activeWorkspaceId && navigator.onLine);
+    if (validated.kind === 'firestore') {
+      if (cloudOnline && activeWorkspaceId) {
+        setCloudSyncState('syncing');
+        await restoreFirestoreEnvelopeToCloud(
+          activeWorkspaceId,
+          validated.envelope,
+          knownPathsRef.current,
+        );
+        setCloudSyncState('synced');
+      }
+      if (validated.envelope.legacyAppState) {
+        if (cloudOnline) skipNextDeltaSyncRef.current = true;
+        setState(validated.envelope.legacyAppState);
+      }
+    } else {
+      if (cloudOnline && activeWorkspaceId) {
+        setCloudSyncState('syncing');
+        await restoreLegacyStateToCloud(
+          activeWorkspaceId,
+          validated.appState,
+          knownPathsRef.current,
+        );
+        skipNextDeltaSyncRef.current = true;
+        setCloudSyncState('synced');
+      }
+      setState(validated.appState);
+    }
+
     setSettingsOpen(false);
-    setPendingConfirm({
-      title: 'Restore from backup file?',
-      message: `This will replace your current records with ${restored.products.length} products, ${restored.parties.length} accounts, ${restored.invoices.length} invoices, and ${restored.expenses.length} expenses from the selected backup.`,
-      confirmLabel: 'Restore Backup',
-      destructive: true,
-      action: () => {
-        setState(restored);
-        setActiveView('dashboard');
-        setSalesMode('list');
-        setSelectedInvoiceId(null);
-        setPendingConfirm(null);
-        showToast('Restored workspace from backup file');
-      },
-    });
+    setActiveView('dashboard');
+    setSalesMode('list');
+    setSelectedInvoiceId(null);
+    showToast(`Restored ${validated.totalDocs} records from verified backup`);
+  };
+
+  const handleWipeDemoData = async (): Promise<void> => {
+    if (!perms.canWipeDemoData) {
+      throw new Error('Only Admin can wipe operational data.');
+    }
+    const cloudOnline = Boolean(cloudUser && activeWorkspaceId && navigator.onLine);
+    if (cloudOnline && activeWorkspaceId) {
+      setCloudSyncState('syncing');
+      await wipeWorkspaceOperationalData(activeWorkspaceId, knownPathsRef.current);
+      skipNextDeltaSyncRef.current = true;
+      setCloudSyncState('synced');
+    }
+
+    setState((prev) => ({
+      ...prev,
+      products: [],
+      parties: [],
+      invoices: [],
+      salesReturns: [],
+      purchases: [],
+      payments: [],
+      expenses: [],
+      cheques: [],
+    }));
+    setSettingsOpen(false);
+    setActiveView('dashboard');
+    setSalesMode('list');
+    setSelectedInvoiceId(null);
+    showToast('All operational & demo records wiped cleanly. Company settings & Admin account preserved.');
   };
 
   const handleResetData = () => {
@@ -866,8 +1042,10 @@ export function App() {
         hasPendingOfflineWrites={hasPendingOfflineWrites}
         pwa={pwa}
         cloudUserEmail={cloudUser?.email ?? null}
+        userRole={userProfile?.role ?? null}
         cloudSyncState={cloudSyncState}
-        accessMode={accessMode}
+        accessMode={effectiveAccessMode}
+        canToggleAccessMode={canToggleAccessMode}
         showTopNewInvoice={
           activeView !== 'dashboard' &&
           !(activeView === 'sales' && (salesMode === 'new' || salesMode === 'edit'))
@@ -879,9 +1057,10 @@ export function App() {
         onOpenSettings={() => {
           if (perms.canOpenSettings) setSettingsOpen(true);
         }}
+        onOpenQuickStartGuide={() => setQuickStartOpen(true)}
         onOpenAiAssistant={() => setAiAssistantOpen(true)}
         onToggleTheme={handleToggleTheme}
-        onSignInCloud={handleSignInCloud}
+        onOpenAccountModal={() => setAuthModalOpen(true)}
         onSignOutCloud={handleSignOutCloud}
       >
         {activeView === 'dashboard' && (
@@ -913,7 +1092,7 @@ export function App() {
             key={inventoryLowFilterKey}
             products={state.products}
             suppliers={suppliers}
-            accessMode={accessMode}
+            accessMode={effectiveAccessMode}
             initialLowStockOnly={inventoryLowOnly}
             onAddProduct={() => {
               setEditingProduct(null);
@@ -953,7 +1132,7 @@ export function App() {
             mode={salesMode}
             selectedInvoiceId={selectedInvoiceId}
             initialCustomerId={invoiceInitialCustomerId}
-            accessMode={accessMode}
+            accessMode={effectiveAccessMode}
             company={state.company}
             invoices={state.invoices}
             salesReturns={state.salesReturns}
@@ -967,7 +1146,7 @@ export function App() {
             }}
             onCreateInvoice={(input) => {
               setInvoiceInitialCustomerId(null);
-              handleCreateInvoice(input);
+              void handleCreateInvoice(input);
             }}
             onUpdateInvoice={(invoiceId, input) => {
               if (perms.canEditSavedInvoice) handleUpdateInvoice(invoiceId, input);
@@ -993,7 +1172,7 @@ export function App() {
             showForm={showPurchaseForm}
             formSessionKey={purchaseFormSessionKey}
             initialSupplierId={purchaseInitialSupplierId}
-            accessMode={accessMode}
+            accessMode={effectiveAccessMode}
             prefillProducts={prefillPurchaseProducts}
             purchases={state.purchases}
             suppliers={suppliers}
@@ -1010,7 +1189,9 @@ export function App() {
               setShowPurchaseForm(open);
             }}
             onScanBillPhoto={() => setBillScanMode('purchase')}
-            onCreatePurchase={handleCreatePurchase}
+            onCreatePurchase={(input) => {
+              void handleCreatePurchase(input);
+            }}
             onDeletePurchase={(pur) => {
               if (perms.canDeleteRecords) handleDeletePurchase(pur);
             }}
@@ -1027,7 +1208,7 @@ export function App() {
             purchases={state.purchases}
             payments={state.payments}
             cheques={state.cheques ?? []}
-            accessMode={accessMode}
+            accessMode={effectiveAccessMode}
             initialTab={accountsInitialTab}
             onAddParty={(defaultType) => {
               setEditingParty(null);
@@ -1069,7 +1250,7 @@ export function App() {
         {activeView === 'reports' && (
           <ReportsView
             state={state}
-            accessMode={accessMode}
+            accessMode={effectiveAccessMode}
             onAddExpense={(defaultDate) => {
               setExpenseDefaultDate(defaultDate);
               setExpenseModalOpen(true);
@@ -1129,7 +1310,9 @@ export function App() {
         open={Boolean(returnInvoice)}
         invoice={returnInvoice}
         onClose={() => setReturnInvoice(null)}
-        onSave={handleCreateSalesReturn}
+        onSave={(input) => {
+          void handleCreateSalesReturn(input);
+        }}
       />
 
       <ExpenseModal
@@ -1164,17 +1347,43 @@ export function App() {
         company={state.company}
         appState={state}
         pwa={pwa}
+        cloudUser={cloudUser}
+        userProfile={userProfile}
+        activeWorkspaceId={activeWorkspaceId}
         onClose={() => setSettingsOpen(false)}
         onSave={(company) => {
           setState((prev) => updateCompanyProfile(prev, company));
           setSettingsOpen(false);
           showToast('Saved company settings');
         }}
-        onRestoreBackup={handleRestoreBackup}
+        onRestoreValidatedBackup={handleRestoreValidatedBackup}
+        onWipeDemoData={handleWipeDemoData}
         onRequestReset={handleResetData}
+        onOpenQuickStartGuide={() => {
+          setSettingsOpen(false);
+          setQuickStartOpen(true);
+        }}
+        onToast={showToast}
       />
 
-      {pinModalOpen && (
+      <AuthAccountModal
+        open={authModalOpen}
+        cloudUser={cloudUser}
+        userProfile={userProfile}
+        onClose={() => setAuthModalOpen(false)}
+        onSignInGoogle={handleSignInCloud}
+        onSignOut={handleSignOutCloud}
+        onToast={showToast}
+      />
+
+      <QuickStartGuideModal
+        open={quickStartOpen}
+        onClose={() => setQuickStartOpen(false)}
+        companyName={state.company.name}
+        companyPhone={state.company.phones}
+      />
+
+      {pinModalOpen && canToggleAccessMode && (
         <PinUnlockModal
           savedPin={state.company.ownerPin}
           onUnlock={() => {
@@ -1226,11 +1435,11 @@ export function App() {
         onClose={() => setBillScanMode(null)}
         onQuickCreateProduct={handleQuickCreateProductFromScan}
         onPostPurchase={(input) => {
-          handleCreatePurchase(input);
+          void handleCreatePurchase(input);
           setActiveView('purchases');
         }}
         onPostInvoice={(input) => {
-          handleCreateInvoice(input);
+          void handleCreateInvoice(input);
           setActiveView('sales');
         }}
       />
@@ -1239,7 +1448,7 @@ export function App() {
         open={aiAssistantOpen}
         isOnline={isOnline}
         state={state}
-        accessMode={accessMode}
+        accessMode={effectiveAccessMode}
         onOpen={() => setAiAssistantOpen(true)}
         onClose={() => setAiAssistantOpen(false)}
       />

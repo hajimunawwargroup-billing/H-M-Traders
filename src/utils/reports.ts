@@ -130,6 +130,102 @@ export function buildDailyCashBook(state: AppState, targetDateIso: string): Dail
   };
 }
 
+export interface DailyClosingSummary {
+  date: string;
+  invoiceCount: number;
+  grossSales: number;
+  totalDiscounts: number;
+  netBilledSales: number;
+  returnsTotal: number;
+  resellableReturnsTotal: number;
+  damagedReturnsTotal: number;
+  netSalesAfterReturns: number;
+  cashCollectedToday: number;
+  bankCollectedToday: number;
+  totalCollectedToday: number;
+  creditAddedToday: number;
+  totalOutstandingReceivables: number;
+}
+
+export function buildDailyClosingSummary(
+  state: AppState,
+  targetDateIso: string,
+): DailyClosingSummary {
+  let invoiceCount = 0;
+  let grossSales = 0;
+  let totalDiscounts = 0;
+  let netBilledSales = 0;
+
+  for (const inv of state.invoices) {
+    if (inv.date !== targetDateIso) continue;
+    invoiceCount += 1;
+    grossSales += inv.subTotal;
+    totalDiscounts += inv.totalDiscount;
+    netBilledSales += inv.total;
+  }
+
+  let returnsTotal = 0;
+  let resellableReturnsTotal = 0;
+  let damagedReturnsTotal = 0;
+
+  for (const sr of state.salesReturns) {
+    if (sr.date !== targetDateIso) continue;
+    returnsTotal += sr.total;
+    if (sr.condition === 'damaged') {
+      damagedReturnsTotal += sr.total;
+    } else {
+      resellableReturnsTotal += sr.total;
+    }
+  }
+
+  let cashCollectedToday = 0;
+  let bankCollectedToday = 0;
+  for (const pay of state.payments) {
+    if (pay.date !== targetDateIso || pay.partyType !== 'customer') continue;
+    if (pay.mode === 'Cash') {
+      cashCollectedToday += pay.amount;
+    } else {
+      bankCollectedToday += pay.amount;
+    }
+  }
+
+  const totalCollectedToday = roundMoney(cashCollectedToday + bankCollectedToday);
+  const netSalesAfterReturns = roundMoney(Math.max(0, netBilledSales - returnsTotal));
+  const creditAddedToday = roundMoney(Math.max(0, netSalesAfterReturns - totalCollectedToday));
+
+  let totalOutstandingReceivables = 0;
+  for (const party of state.parties) {
+    if (party.type !== 'customer') continue;
+    const bal = computePartyBalance(
+      party,
+      state.invoices,
+      state.purchases,
+      state.payments,
+      state.salesReturns,
+    );
+    if (bal > 0) {
+      totalOutstandingReceivables += bal;
+    }
+  }
+
+  return {
+    date: targetDateIso,
+    invoiceCount,
+    grossSales: roundMoney(grossSales),
+    totalDiscounts: roundMoney(totalDiscounts),
+    netBilledSales: roundMoney(netBilledSales),
+    returnsTotal: roundMoney(returnsTotal),
+    resellableReturnsTotal: roundMoney(resellableReturnsTotal),
+    damagedReturnsTotal: roundMoney(damagedReturnsTotal),
+    netSalesAfterReturns,
+    cashCollectedToday: roundMoney(cashCollectedToday),
+    bankCollectedToday: roundMoney(bankCollectedToday),
+    totalCollectedToday,
+    creditAddedToday,
+    totalOutstandingReceivables: roundMoney(totalOutstandingReceivables),
+  };
+}
+
 export interface MonthlySummaryRow {
   month: string; // YYYY-MM
   invoiceCount: number;
