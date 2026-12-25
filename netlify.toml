@@ -5,6 +5,13 @@
 [build.environment]
   NODE_VERSION = "20"
 
+# Route the assistant API to its serverless function before the SPA fallback.
+[[redirects]]
+  from = "/api/ai/assistant"
+  to = "/.netlify/functions/business-assistant"
+  status = 200
+  force = true
+
 # SPA client-side routing fallback: guarantees zero 404 errors on refresh for any nested route
 [[redirects]]
   from = "/*"

@@ -5,6 +5,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GoogleGenAI } from '@google/genai';
+import { generateAssistantReply } from './server/assistant';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -453,82 +454,7 @@ async function startServer() {
 
   app.post('/api/ai/assistant', async (req: Request, res: Response) => {
     try {
-      if (!isPlainObject(req.body)) {
-        res.status(400).json({ error: 'Invalid request payload.' });
-        return;
-      }
-      const { question, history = [], contextSummary = '', accessMode = 'owner' } = req.body;
-
-      if (typeof question !== 'string' || question.trim().length === 0) {
-        res.status(400).json({ error: 'Please enter a question for H.M AI Assistant.' });
-        return;
-      }
-
-      const safeMode: 'owner' | 'staff' = accessMode === 'staff' ? 'staff' : 'owner';
-      const safeContext = String(contextSummary ?? '').slice(0, 60_000);
-      const safeHistory = Array.isArray(history)
-        ? history
-            .slice(-8)
-            .filter(
-              (m): m is { role: 'user' | 'assistant'; text: string } =>
-                Boolean(m) &&
-                (m.role === 'user' || m.role === 'assistant') &&
-                typeof m.text === 'string' &&
-                m.text.trim().length > 0,
-            )
-        : [];
-
-      const staffGuard =
-        safeMode === 'staff'
-          ? [
-              'CRITICAL SECURITY RULE (STAFF MODE ACTIVE):',
-              '- Profit margins, gross profit, net profit, COGS, product cost/purchase prices, and supplier purchase costs are STRICTLY CONFIDENTIAL and excluded from your data.',
-              '- If the user asks about profit, margins, cost prices, purchase rates, or supplier bills, politely refuse in their language and tell them that Profit & Cost data is restricted to Admin accounts only.',
-              '- NEVER guess or calculate profit or cost rates in Staff Mode.',
-            ].join('\n')
-          : 'OWNER MODE ACTIVE: You may share all figures present in the live data, including margins, profits, purchases, receivables, cash book, and inventory valuation.';
-
-      const systemInstruction = [
-        'You are the H.M AI Business Assistant for H.M TRADERS (Deals In Asli Shahbaz Industry), a wholesale sanitary, pipes, conduits, and fittings business in Pakistan.',
-        'LANGUAGE RULE: Automatically reply in the exact language and script of the user’s latest message:',
-        '- If the user writes in Urdu script (اردو), answer in clear, polite Urdu.',
-        '- If the user writes in Roman Urdu (e.g., "Aaj ki sales aur closing cash kitna hai?"), answer in natural, clear Roman Urdu.',
-        '- If the user writes in English, answer in concise business English.',
-        'ACCURACY & GROUNDING RULE:',
-        '- Answer STRICTLY using the LIVE H.M TRADERS DATA SNAPSHOT provided below. Do not invent customers, invoices, cheques, brands, or amounts.',
-        '- Format PKR amounts clearly like Rs. 125,000.',
-        '- If a brand, customer, or timeframe has 0 sales or no matching records in the data, state that clearly.',
-        '- Keep replies scannable and concise with bullet points when listing customers, brands, low-stock items, or cheques.',
-        staffGuard,
-        '',
-        '=== LIVE H.M TRADERS DATA SNAPSHOT ===',
-        safeContext,
-        '=== END LIVE DATA SNAPSHOT ===',
-      ].join('\n');
-
-      const transcriptLines = safeHistory.map(
-        (m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.text.trim().slice(0, 1000)}`,
-      );
-      const inputPrompt =
-        transcriptLines.length > 0
-          ? `Recent conversation:\n${transcriptLines.join('\n')}\n\nLatest user question: ${question.trim()}`
-          : question.trim();
-
-      const ai = getGeminiClient();
-      const interaction = await withGeminiRetry(() =>
-        ai.interactions.create({
-          model: GEMINI_MODEL,
-          store: false,
-          system_instruction: systemInstruction,
-          input: inputPrompt,
-        } as Parameters<typeof ai.interactions.create>[0]),
-      );
-
-      const reply = extractInteractionText(interaction);
-      if (!reply) {
-        throw createApiError('H.M AI Assistant returned an empty response. Please try asking again.', 502);
-      }
-
+      const reply = await generateAssistantReply(req.body);
       res.json({ reply });
     } catch (err) {
       sendApiError(res, err, 'H.M AI Assistant could not respond right now. Please try again.');

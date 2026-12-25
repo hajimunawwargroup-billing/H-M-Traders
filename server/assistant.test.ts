@@ -1,0 +1,93 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildAssistantPrompt,
+  formatAssistantApiError,
+  generateAssistantReply,
+  normalizeAssistantRequest,
+} from './assistant';
+import businessAssistant from '../netlify/functions/business-assistant.mts';
+import vercelAssistant from '../api/ai/assistant';
+
+describe('Business assistant request handling', () => {
+  it('rejects empty questions and malformed request bodies', () => {
+    assert.throws(() => normalizeAssistantRequest(null), /Invalid request payload/);
+    assert.throws(() => normalizeAssistantRequest({ question: '  ' }), /enter a question/);
+  });
+
+  it('keeps staff-mode restrictions and bounds context and chat history', () => {
+    const request = normalizeAssistantRequest({
+      question: 'How much profit?',
+      accessMode: 'staff',
+      contextSummary: 'x'.repeat(60_001),
+      history: Array.from({ length: 10 }, (_, index) => ({
+        role: 'user',
+        text: `message ${index}`,
+      })),
+    });
+    const prompt = buildAssistantPrompt(request);
+
+    assert.equal(request.contextSummary.length, 60_000);
+    assert.equal(request.history.length, 8);
+    assert.match(prompt.systemInstruction, /STAFF MODE ACTIVE/);
+    assert.match(prompt.systemInstruction, /NEVER guess or calculate profit/);
+    assert.match(prompt.input, /message 2/);
+    assert.doesNotMatch(prompt.input, /message 1\n/);
+  });
+
+  it('reports an explicit configuration error when the server key is missing', async () => {
+    const previousKey = process.env.GEMINI_API_KEY;
+    delete process.env.GEMINI_API_KEY;
+
+    try {
+      await assert.rejects(
+        generateAssistantReply({ question: 'How were sales today?' }),
+        (error: unknown) => {
+          const formatted = formatAssistantApiError(error, 'fallback');
+          assert.equal(formatted.status, 503);
+          assert.match(formatted.message, /GEMINI_API_KEY/);
+          return true;
+        },
+      );
+    } finally {
+      if (previousKey === undefined) delete process.env.GEMINI_API_KEY;
+      else process.env.GEMINI_API_KEY = previousKey;
+    }
+  });
+
+  it('returns JSON method and payload errors from the Netlify function', async () => {
+    const methodResponse = await businessAssistant(new Request('https://example.test', {
+      method: 'GET',
+    }));
+    assert.equal(methodResponse.status, 405);
+
+    const payloadResponse = await businessAssistant(
+      new Request('https://example.test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question: '  ' }),
+      }),
+    );
+    assert.equal(payloadResponse.status, 400);
+    assert.match((await payloadResponse.json()).error, /enter a question/);
+  });
+
+  it('uses the shared handler for Vercel API requests', async () => {
+    const captured: { status?: number; body?: Record<string, unknown> } = {};
+    const response = {
+      status(statusCode: number) {
+        captured.status = statusCode;
+        return this;
+      },
+      json(body: Record<string, unknown>) {
+        captured.body = body;
+        return this;
+      },
+    };
+
+    await vercelAssistant({ method: 'POST', body: { question: '  ' } }, response);
+
+    assert.equal(captured.status, 400);
+    assert.match(String(captured.body?.error), /enter a question/);
+  });
+});
