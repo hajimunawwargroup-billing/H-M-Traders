@@ -38,6 +38,40 @@ function shiftDays(dateIso: string, delta: number): string {
   return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
 }
 
+/**
+ * Clean production initial state with H.M TRADERS default company metadata
+ * and zero demo/sample operational records.
+ */
+export function createCleanInitialState(): AppState {
+  return {
+    version: STATE_VERSION,
+    company: {
+      name: 'H.M TRADERS',
+      tagline: 'Deals In Asli Shahbaz Industry',
+      address: 'Head Office: Hafizabad Road, Gujranwala',
+      phones: '0300-9772456, 0334-4071172, 0333-4138605',
+      email: 'hajimunawwargroup@gmail.com',
+      defaultTermsDays: 0,
+      openingCashBalance: 0,
+      ownerPin: '1234',
+      preparedByName: 'MIAN ANAS SHAHBAZ MUNAWAR',
+      approvedByName: '',
+      preparedByLabel: 'Prepared By',
+      approvedByLabel: 'Approved By',
+      logoDataUrl: DEFAULT_LOGO_PATH,
+      letterheadDataUrl: DEFAULT_LETTERHEAD_PATH,
+    },
+    products: [],
+    parties: [],
+    invoices: [],
+    salesReturns: [],
+    purchases: [],
+    payments: [],
+    expenses: [],
+    cheques: [],
+  };
+}
+
 export function createSeedState(referenceDate: Date = new Date()): AppState {
   const today = getTodayIso(referenceDate);
   const yesterday = shiftDays(today, -1);
@@ -559,7 +593,7 @@ export function createSeedState(referenceDate: Date = new Date()): AppState {
       tagline: 'Deals In Asli Shahbaz Industry',
       address: 'Head Office: Hafizabad Road, Gujranwala',
       phones: '0300-9772456, 0334-4071172, 0333-4138605',
-      email: 'ASI@industry.com',
+      email: 'hajimunawwargroup@gmail.com',
       defaultTermsDays: 0,
       openingCashBalance: 45000,
       ownerPin: '1234',

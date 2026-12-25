@@ -34,6 +34,10 @@ import {
   OperationType,
 } from '../firebase';
 import type { UserProfile } from '../types/models';
+import {
+  hasExplicitAdminWhitelistEnv,
+  isWhitelistedAdminEmail,
+} from '../utils/adminWhitelist';
 
 export function mapFirebaseAuthError(error: unknown): string {
   const code = (error as { code?: string })?.code ?? '';
@@ -61,6 +65,12 @@ export function mapFirebaseAuthError(error: unknown): string {
     case 'auth/popup-closed-by-user':
     case 'auth/cancelled-popup-request':
       return 'Sign-in popup was closed before completing.';
+    case 'auth/unauthorized-domain':
+      return 'This domain is not authorized for Google Sign-In yet. Add the domain (e.g. hm-traders.netlify.app or localhost — without https:// or port) in Firebase Console → Authentication → Settings → Authorized domains.';
+    case 'auth/popup-blocked':
+      return 'Google Sign-In popup was blocked by the browser. Please allow popups for this site and try again.';
+    case 'auth/account-exists-with-different-credential':
+      return 'An account already exists with this email using a different sign-in method.';
     default:
       if (error instanceof Error && error.message) {
         return error.message;
@@ -77,32 +87,74 @@ function mapUserProfileDoc(uid: string, d: DocumentData): UserProfile {
     role: d.role === 'staff' ? 'staff' : 'admin',
     workspaceId: String(d.workspaceId ?? uid),
     active: d.active !== false,
+    canViewAllRecords: d.canViewAllRecords === true,
     createdAt: typeof d.createdAt?.toDate === 'function' ? d.createdAt.toDate().toISOString() : undefined,
     updatedAt: typeof d.updatedAt?.toDate === 'function' ? d.updatedAt.toDate().toISOString() : undefined,
   };
 }
 
+const AUTH_POLICY_ERROR_MARKERS = [
+  'deactivated',
+  'Google Sign-In is restricted',
+  'Admin whitelist',
+  'This is a Staff account',
+  'No Staff profile found',
+  'Access denied:',
+];
+
 /**
  * Loads `/users/{uid}` for the signed-in Firebase user.
- * If this is a brand-new Owner/Admin signing in for the first time, creates their Admin profile
- * linked to their own `workspaceId = user.uid`.
- * If a Staff user's profile has `active === false`, throws an error so access is immediately blocked.
+ * Enforces Admin whitelist and provider isolation:
+ * - Google Sign-In is strictly restricted to Admin accounts (and explicit whitelist if configured).
+ * - First-time profile auto-creation is strictly restricted to whitelisted Admin email(s).
+ * - Inactive Staff accounts are immediately blocked.
  */
-export async function ensureUserProfile(user: User): Promise<UserProfile> {
+export async function ensureUserProfile(
+  user: User,
+  loginIntent?: 'admin' | 'staff',
+): Promise<UserProfile> {
   const path = `users/${user.uid}`;
   const ref = doc(db, 'users', user.uid);
+  const isGoogle = user.providerData.some((p) => p.providerId === 'google.com');
   try {
     const snap = await getDoc(ref);
     if (snap.exists()) {
       const profile = mapUserProfileDoc(snap.id, snap.data());
       if (!profile.active) {
+        await signOut(auth).catch(() => undefined);
         throw new Error('Your staff account has been deactivated by the Admin. Contact H.M TRADERS Admin.');
+      }
+      if (isGoogle) {
+        if (profile.role !== 'admin') {
+          await signOut(auth).catch(() => undefined);
+          throw new Error('Google Sign-In is restricted to Admin accounts. Staff must use Email/Password.');
+        }
+        if (hasExplicitAdminWhitelistEnv() && !isWhitelistedAdminEmail(user.email)) {
+          await signOut(auth).catch(() => undefined);
+          throw new Error('Access denied: This Google email is not on the H.M Traders Admin whitelist.');
+        }
+      }
+      if (loginIntent === 'admin' && profile.role !== 'admin') {
+        await signOut(auth).catch(() => undefined);
+        throw new Error('This is a Staff account. Please sign in using Staff Login.');
       }
       return profile;
     }
 
+    if (loginIntent === 'staff') {
+      await signOut(auth).catch(() => undefined);
+      throw new Error('No Staff profile found for this email. Accounts must be created by H.M Traders Admin.');
+    }
+
+    if (!isWhitelistedAdminEmail(user.email)) {
+      await signOut(auth).catch(() => undefined);
+      throw new Error(
+        'Access denied: Only whitelisted Admin email(s) can initialize an Admin account. Update VITE_ADMIN_EMAIL_WHITELIST and firestore.rules first.',
+      );
+    }
+
     const displayName = (user.displayName || user.email?.split('@')[0] || 'Admin').trim().slice(0, 120);
-    const email = (user.email || '').trim().slice(0, 160);
+    const email = (user.email || '').trim().toLowerCase().slice(0, 160);
     await setDoc(ref, {
       uid: user.uid,
       name: displayName,
@@ -110,6 +162,7 @@ export async function ensureUserProfile(user: User): Promise<UserProfile> {
       role: 'admin',
       workspaceId: user.uid,
       active: true,
+      canViewAllRecords: true,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -121,9 +174,13 @@ export async function ensureUserProfile(user: User): Promise<UserProfile> {
       role: 'admin',
       workspaceId: user.uid,
       active: true,
+      canViewAllRecords: true,
     };
   } catch (error) {
-    if (error instanceof Error && error.message.includes('deactivated')) {
+    if (
+      error instanceof Error &&
+      AUTH_POLICY_ERROR_MARKERS.some((marker) => error.message.includes(marker))
+    ) {
       throw error;
     }
     handleFirestoreError(error, OperationType.GET, path);
@@ -187,6 +244,7 @@ export async function createStaffAccount(input: CreateStaffAccountInput): Promis
         role: 'staff',
         workspaceId: input.workspaceId,
         active: true,
+        canViewAllRecords: false,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -201,6 +259,7 @@ export async function createStaffAccount(input: CreateStaffAccountInput): Promis
       role: 'staff',
       workspaceId: input.workspaceId,
       active: true,
+      canViewAllRecords: false,
     };
   } catch (err) {
     throw new Error(mapFirebaseAuthError(err));
@@ -215,6 +274,21 @@ export async function setStaffActiveStatus(targetUid: string, active: boolean): 
   try {
     await updateDoc(doc(db, 'users', targetUid), {
       active,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function setStaffViewAllPermission(
+  targetUid: string,
+  canViewAllRecords: boolean,
+): Promise<void> {
+  const path = `users/${targetUid}`;
+  try {
+    await updateDoc(doc(db, 'users', targetUid), {
+      canViewAllRecords,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {

@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from 'express-rate-limit';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -483,7 +483,7 @@ async function startServer() {
           ? [
               'CRITICAL SECURITY RULE (STAFF MODE ACTIVE):',
               '- Profit margins, gross profit, net profit, COGS, product cost/purchase prices, and supplier purchase costs are STRICTLY CONFIDENTIAL and excluded from your data.',
-              '- If the user asks about profit, margins, cost prices, purchase rates, or supplier bills, politely refuse in their language and tell them that Profit & Cost data is only visible in Owner Mode (unlock with the 4-digit Owner PIN).',
+              '- If the user asks about profit, margins, cost prices, purchase rates, or supplier bills, politely refuse in their language and tell them that Profit & Cost data is restricted to Admin accounts only.',
               '- NEVER guess or calculate profit or cost rates in Staff Mode.',
             ].join('\n')
           : 'OWNER MODE ACTIVE: You may share all figures present in the live data, including margins, profits, purchases, receivables, cash book, and inventory valuation.';
@@ -535,14 +535,15 @@ async function startServer() {
     }
   });
 
-  if (process.env.NODE_ENV !== 'production') {
+  const isProduction = process.env.NODE_ENV === 'production' || process.argv.includes('--prod');
+  if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
     const disableHmr = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
         allowedHosts: true,
-        hmr: disableHmr ? false : { server: httpServer },
+        hmr: !disableHmr,
         ws: { server: httpServer },
       },
       appType: 'spa',

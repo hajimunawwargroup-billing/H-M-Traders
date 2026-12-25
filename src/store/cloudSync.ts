@@ -26,6 +26,7 @@ import type {
   Product,
   Purchase,
   SalesReturn,
+  UserRole,
 } from '../types/models';
 import { STATE_VERSION } from './seedData';
 import {
@@ -95,7 +96,32 @@ export function buildWorkspaceFields(company: CompanyProfile) {
   };
 }
 
-function buildProductFields(p: Product) {
+function optionalCreatorFields(item: { createdBy?: string; createdByName?: string }) {
+  const createdBy = clampStr(item.createdBy, 128);
+  const createdByName = clampStr(item.createdByName, 120);
+  const out: { createdBy?: string; createdByName?: string } = {};
+  if (createdBy) out.createdBy = createdBy;
+  if (createdByName) out.createdByName = createdByName;
+  return out;
+}
+
+function optionalCreatorFromDoc(d: DocumentData): { createdBy?: string; createdByName?: string } {
+  const out: { createdBy?: string; createdByName?: string } = {};
+  if (typeof d.createdBy === 'string' && d.createdBy.trim()) {
+    out.createdBy = d.createdBy.trim();
+  }
+  if (typeof d.createdByName === 'string' && d.createdByName.trim()) {
+    out.createdByName = d.createdByName.trim();
+  }
+  return out;
+}
+
+/**
+ * Shared public product fields stored under `workspaces/{wsId}/products/{productId}`.
+ * Real costPrice & defaultPurchaseDiscount are isolated inside Admin-only `productCosts/{productId}`
+ * so Staff clients never receive confidential purchase costs from Firestore.
+ */
+export function buildPublicProductFields(p: Product) {
   const code = clampStr(p.code || p.sku, 60);
   return {
     code,
@@ -107,16 +133,32 @@ function buildProductFields(p: Product) {
     category: clampStr(p.category, 80) || 'General',
     unit: clampStr(p.unit, 32) || 'Pcs',
     stockQty: safeNonNeg(p.stockQty),
-    costPrice: safeNonNeg(p.costPrice),
+    costPrice: 0,
     rate: safeNonNeg(p.rate),
     lowStockThreshold: safeNonNeg(p.lowStockThreshold),
     trackQuantity: isQuantityTracked(p),
     defaultSaleDiscount: clampDiscountPercent(p.defaultSaleDiscount),
-    defaultPurchaseDiscount: clampDiscountPercent(p.defaultPurchaseDiscount),
+    defaultPurchaseDiscount: 0,
     preferredSupplierId: clampStr(p.preferredSupplierId, 80),
     kgPerPcs: sanitizeKgPerPcs(p.kgPerPcs),
     thumbnailDataUrl: clampStr(p.thumbnailDataUrl, 40000),
     updatedDate: clampStr(p.updatedAt, 20),
+    ...optionalCreatorFields(p),
+  };
+}
+
+export function buildProductFields(p: Product) {
+  return buildPublicProductFields(p);
+}
+
+/**
+ * Admin-only confidential cost fields stored under `workspaces/{wsId}/productCosts/{productId}`.
+ */
+export function buildProductCostFields(p: Product) {
+  return {
+    productId: clampStr(p.id, 128),
+    costPrice: safeNonNeg(p.costPrice),
+    defaultPurchaseDiscount: clampDiscountPercent(p.defaultPurchaseDiscount),
   };
 }
 
@@ -135,6 +177,7 @@ function buildPartyFields(p: Party) {
     creditLimit: safeNonNeg(p.creditLimit),
     creditTermsDays: Math.round(safeNonNeg(p.creditTermsDays)),
     notes: clampStr(p.notes, 500),
+    ...optionalCreatorFields(p),
   };
 }
 
@@ -156,6 +199,7 @@ export function buildInvoiceFields(inv: Invoice) {
     total: safeNonNeg(inv.total),
     totalInWords: clampStr(inv.totalInWords, 400),
     notes: clampStr(inv.notes, 500),
+    ...optionalCreatorFields(inv),
   };
 }
 
@@ -171,6 +215,7 @@ export function buildSalesReturnFields(sr: SalesReturn) {
     condition: sr.condition === 'damaged' ? 'damaged' : 'resellable',
     items: sanitizeItems(sr.items),
     total: safeNonNeg(sr.total),
+    ...optionalCreatorFields(sr),
   };
 }
 
@@ -187,6 +232,7 @@ export function buildPurchaseFields(pur: Purchase) {
     totalTax: safeNonNeg(pur.totalTax),
     total: safeNonNeg(pur.total),
     notes: clampStr(pur.notes, 500),
+    ...optionalCreatorFields(pur),
   };
 }
 
@@ -201,6 +247,7 @@ export function buildPaymentFields(pay: Payment) {
     mode: pay.mode,
     reference: clampStr(pay.reference, 120),
     notes: clampStr(pay.notes, 500),
+    ...optionalCreatorFields(pay),
   };
 }
 
@@ -212,6 +259,7 @@ function buildExpenseFields(exp: Expense) {
     amount: Math.max(0.01, safeNonNeg(exp.amount)),
     mode: exp.mode,
     description: clampStr(exp.description, 240),
+    ...optionalCreatorFields(exp),
   };
 }
 
@@ -230,6 +278,7 @@ function buildChequeFields(chq: Cheque) {
     remarks: clampStr(chq.remarks, 400),
     bounceReason: clampStr(chq.bounceReason, 240),
     clearedPaymentId: clampStr(chq.clearedPaymentId, 128),
+    ...optionalCreatorFields(chq),
   };
 }
 
@@ -301,7 +350,7 @@ export async function uploadFullWorkspaceToCloud(
   const ops: Op[] = [];
 
   for (const p of state.products) {
-    const fields = buildProductFields(p);
+    const fields = buildPublicProductFields(p);
     ops.push({
       path: `${wsPath}/products/${p.id}`,
       sub: 'products',
@@ -309,6 +358,15 @@ export async function uploadFullWorkspaceToCloud(
       data: { ownerId: uid, ...fields, createdAt: serverTimestamp(), updatedAt: serverTimestamp() },
       updatable: true,
       updateFields: { ...fields, updatedAt: serverTimestamp() },
+    });
+    const costFields = buildProductCostFields(p);
+    ops.push({
+      path: `${wsPath}/productCosts/${p.id}`,
+      sub: 'productCosts',
+      id: p.id,
+      data: { ownerId: uid, ...costFields, createdAt: serverTimestamp(), updatedAt: serverTimestamp() },
+      updatable: true,
+      updateFields: { ...costFields, updatedAt: serverTimestamp() },
     });
   }
   for (const party of state.parties) {
@@ -593,7 +651,7 @@ export async function syncStateDeltaToCloud(
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         };
-        if (sub !== 'products') {
+        if (sub !== 'products' && sub !== 'productCosts') {
           base.createdDate = clampStr(item.createdAt, 40);
         }
         pendingWrites.push({
@@ -627,7 +685,10 @@ export async function syncStateDeltaToCloud(
     }
   }
 
-  await diffCollection('products', prevState.products, nextState.products, buildProductFields, true);
+  await diffCollection('products', prevState.products, nextState.products, buildPublicProductFields, true);
+  if (isAdmin) {
+    await diffCollection('productCosts', prevState.products, nextState.products, buildProductCostFields, true);
+  }
   await diffCollection('parties', prevState.parties, nextState.parties, buildPartyFields, true);
   await diffCollection('invoices', prevState.invoices, nextState.invoices, buildInvoiceFields, true);
   await diffCollection('salesReturns', prevState.salesReturns, nextState.salesReturns, buildSalesReturnFields, false);
@@ -662,6 +723,7 @@ function mapDocToProduct(id: string, d: DocumentData): Product {
       typeof d.thumbnailDataUrl === 'string' && d.thumbnailDataUrl.startsWith('data:image/')
         ? d.thumbnailDataUrl
         : '',
+    ...optionalCreatorFromDoc(d),
     updatedAt: String(d.updatedDate ?? ''),
   };
 }
@@ -682,6 +744,7 @@ function mapDocToParty(id: string, d: DocumentData): Party {
     creditLimit: Number(d.creditLimit ?? 0),
     creditTermsDays: Number(d.creditTermsDays ?? 0),
     notes: String(d.notes ?? ''),
+    ...optionalCreatorFromDoc(d),
     createdAt: String(d.createdDate ?? new Date().toISOString()),
   };
 }
@@ -705,6 +768,7 @@ function mapDocToInvoice(id: string, d: DocumentData): Invoice {
     total: Number(d.total ?? 0),
     totalInWords: String(d.totalInWords ?? ''),
     notes: String(d.notes ?? ''),
+    ...optionalCreatorFromDoc(d),
     createdAt: String(d.createdDate ?? new Date().toISOString()),
   };
 }
@@ -722,6 +786,7 @@ function mapDocToSalesReturn(id: string, d: DocumentData): SalesReturn {
     condition: d.condition === 'damaged' ? 'damaged' : 'resellable',
     items: Array.isArray(d.items) ? (d.items as LineItem[]) : [],
     total: Number(d.total ?? 0),
+    ...optionalCreatorFromDoc(d),
     createdAt: String(d.createdDate ?? new Date().toISOString()),
   };
 }
@@ -740,6 +805,7 @@ function mapDocToPurchase(id: string, d: DocumentData): Purchase {
     totalTax: Number(d.totalTax ?? 0),
     total: Number(d.total ?? 0),
     notes: String(d.notes ?? ''),
+    ...optionalCreatorFromDoc(d),
     createdAt: String(d.createdDate ?? new Date().toISOString()),
   };
 }
@@ -756,6 +822,7 @@ function mapDocToPayment(id: string, d: DocumentData): Payment {
     mode: d.mode ?? 'Cash',
     reference: String(d.reference ?? ''),
     notes: String(d.notes ?? ''),
+    ...optionalCreatorFromDoc(d),
     createdAt: String(d.createdDate ?? new Date().toISOString()),
   };
 }
@@ -769,6 +836,7 @@ function mapDocToExpense(id: string, d: DocumentData): Expense {
     amount: Number(d.amount ?? 0),
     mode: d.mode ?? 'Cash',
     description: String(d.description ?? ''),
+    ...optionalCreatorFromDoc(d),
     createdAt: String(d.createdDate ?? new Date().toISOString()),
   };
 }
@@ -789,8 +857,20 @@ function mapDocToCheque(id: string, d: DocumentData): Cheque {
     remarks: String(d.remarks ?? ''),
     bounceReason: String(d.bounceReason ?? ''),
     clearedPaymentId: String(d.clearedPaymentId ?? ''),
+    ...optionalCreatorFromDoc(d),
     createdAt: String(d.createdDate ?? new Date().toISOString()),
   };
+}
+
+export interface SubscribeWorkspaceOptions {
+  role: UserRole;
+  viewerUid: string;
+  canViewAllRecords?: boolean;
+  onSyncMetadata?: (meta: {
+    pendingWriteCount: number;
+    fromCache: boolean;
+    syncedAt: string | null;
+  }) => void;
 }
 
 export function subscribeWorkspaceCloud(
@@ -799,10 +879,18 @@ export function subscribeWorkspaceCloud(
   knownPaths: Set<string>,
   onRemoteState: (state: AppState) => void,
   onError: (err: unknown) => void,
+  options?: SubscribeWorkspaceOptions,
 ): Unsubscribe {
+  const role: UserRole = options?.role ?? 'admin';
+  const isAdmin = role === 'admin';
+  const viewerUid = options?.viewerUid ?? uid;
+  const canViewAllRecords = options?.canViewAllRecords ?? isAdmin;
+  const onSyncMetadata = options?.onSyncMetadata;
+
   const wsPath = `workspaces/${uid}`;
   let company: CompanyProfile | null = null;
-  let products: Product[] = [];
+  let rawProducts: Product[] = [];
+  let productCostsById = new Map<string, { costPrice: number; defaultPurchaseDiscount: number }>();
   let parties: Party[] = [];
   let invoices: Invoice[] = [];
   let salesReturns: SalesReturn[] = [];
@@ -814,6 +902,7 @@ export function subscribeWorkspaceCloud(
   const ready = {
     ws: false,
     products: false,
+    productCosts: !isAdmin,
     parties: false,
     invoices: false,
     salesReturns: false,
@@ -823,10 +912,52 @@ export function subscribeWorkspaceCloud(
     cheques: false,
   };
 
+  const listenerMeta: Record<string, { pending: number; fromCache: boolean }> = {};
+  let lastSyncedAt: string | null = null;
+
+  const reportMetadata = (key: string, pending: number, fromCache: boolean) => {
+    listenerMeta[key] = { pending, fromCache };
+    if (pending === 0 && !fromCache) {
+      lastSyncedAt = new Date().toISOString();
+    }
+    if (!onSyncMetadata) return;
+    let pendingWriteCount = 0;
+    let anyFromCache = false;
+    for (const entry of Object.values(listenerMeta)) {
+      pendingWriteCount += entry.pending;
+      if (entry.fromCache) anyFromCache = true;
+    }
+    onSyncMetadata({
+      pendingWriteCount,
+      fromCache: anyFromCache,
+      syncedAt: lastSyncedAt,
+    });
+  };
+
+  const mergeProductsWithCosts = (): Product[] => {
+    if (!isAdmin) {
+      return rawProducts.map((p) => ({
+        ...p,
+        costPrice: 0,
+        defaultPurchaseDiscount: 0,
+      }));
+    }
+    return rawProducts.map((p) => {
+      const costEntry = productCostsById.get(p.id);
+      if (!costEntry) return p;
+      return {
+        ...p,
+        costPrice: costEntry.costPrice,
+        defaultPurchaseDiscount: costEntry.defaultPurchaseDiscount,
+      };
+    });
+  };
+
   const emitIfReady = () => {
     if (
       !ready.ws ||
       !ready.products ||
+      !ready.productCosts ||
       !ready.parties ||
       !ready.invoices ||
       !ready.salesReturns ||
@@ -841,7 +972,7 @@ export function subscribeWorkspaceCloud(
     onRemoteState({
       version: STATE_VERSION,
       company,
-      products,
+      products: mergeProductsWithCosts(),
       parties,
       invoices: [...invoices].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
       salesReturns: [...salesReturns].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
@@ -857,7 +988,9 @@ export function subscribeWorkspaceCloud(
   unsubs.push(
     onSnapshot(
       doc(db, 'workspaces', uid),
+      { includeMetadataChanges: true },
       (snap) => {
+        reportMetadata('ws', snap.metadata.hasPendingWrites ? 1 : 0, snap.metadata.fromCache);
         if (snap.exists()) {
           knownPaths.add(wsPath);
           const d = snap.data();
@@ -897,16 +1030,21 @@ export function subscribeWorkspaceCloud(
   );
 
   function subListener<T>(
-    sub: keyof Omit<typeof ready, 'ws'>,
+    sub: keyof Omit<typeof ready, 'ws' | 'productCosts'>,
     mapper: (id: string, d: DocumentData) => T,
     assign: (items: T[]) => void,
-    maxDocs = 500,
+    optionsForSub?: { maxDocs?: number; filterByCreator?: boolean },
   ) {
+    const maxDocs = optionsForSub?.maxDocs ?? 500;
+    const filterByCreator = optionsForSub?.filterByCreator === true;
     const colPath = `${wsPath}/${sub}`;
-    const q = query(collection(db, 'workspaces', uid, sub), where('ownerId', '==', uid), limit(maxDocs));
+    const q = filterByCreator
+      ? query(collection(db, 'workspaces', uid, sub), where('createdBy', '==', viewerUid), limit(maxDocs))
+      : query(collection(db, 'workspaces', uid, sub), where('ownerId', '==', uid), limit(maxDocs));
     unsubs.push(
       onSnapshot(
         q,
+        { includeMetadataChanges: true },
         (snap) => {
           // Rebuild known paths for this subcollection
           for (const existingPath of Array.from(knownPaths)) {
@@ -915,10 +1053,13 @@ export function subscribeWorkspaceCloud(
             }
           }
           const list: T[] = [];
+          let pending = 0;
           snap.forEach((docSnap) => {
+            if (docSnap.metadata.hasPendingWrites) pending += 1;
             knownPaths.add(`${colPath}/${docSnap.id}`);
             list.push(mapper(docSnap.id, docSnap.data()));
           });
+          reportMetadata(sub, pending, snap.metadata.fromCache);
           assign(list);
           ready[sub] = true;
           emitIfReady();
@@ -934,14 +1075,61 @@ export function subscribeWorkspaceCloud(
     );
   }
 
-  subListener('products', mapDocToProduct, (v) => { products = v; }, 2000);
+  if (isAdmin) {
+    const costsPath = `${wsPath}/productCosts`;
+    const costsQ = query(
+      collection(db, 'workspaces', uid, 'productCosts'),
+      where('ownerId', '==', uid),
+      limit(2000),
+    );
+    unsubs.push(
+      onSnapshot(
+        costsQ,
+        { includeMetadataChanges: true },
+        (snap) => {
+          for (const existingPath of Array.from(knownPaths)) {
+            if (existingPath.startsWith(`${costsPath}/`)) {
+              knownPaths.delete(existingPath);
+            }
+          }
+          const nextMap = new Map<string, { costPrice: number; defaultPurchaseDiscount: number }>();
+          let pending = 0;
+          snap.forEach((docSnap) => {
+            if (docSnap.metadata.hasPendingWrites) pending += 1;
+            knownPaths.add(`${costsPath}/${docSnap.id}`);
+            const d = docSnap.data();
+            nextMap.set(docSnap.id, {
+              costPrice: safeNonNeg(Number(d.costPrice ?? 0)),
+              defaultPurchaseDiscount: clampDiscountPercent(Number(d.defaultPurchaseDiscount ?? 0)),
+            });
+          });
+          reportMetadata('productCosts', pending, snap.metadata.fromCache);
+          productCostsById = nextMap;
+          ready.productCosts = true;
+          emitIfReady();
+        },
+        (err) => {
+          try {
+            handleFirestoreError(err, OperationType.LIST, costsPath);
+          } catch (wrapped) {
+            onError(wrapped);
+          }
+        },
+      ),
+    );
+  }
+
+  const scopeBillingByCreator = !isAdmin && !canViewAllRecords;
+  const scopeAdminOnlyByCreator = !isAdmin;
+
+  subListener('products', mapDocToProduct, (v) => { rawProducts = v; }, { maxDocs: 2000 });
   subListener('parties', mapDocToParty, (v) => { parties = v; });
-  subListener('invoices', mapDocToInvoice, (v) => { invoices = v; });
-  subListener('salesReturns', mapDocToSalesReturn, (v) => { salesReturns = v; });
-  subListener('purchases', mapDocToPurchase, (v) => { purchases = v; });
-  subListener('payments', mapDocToPayment, (v) => { payments = v; });
-  subListener('expenses', mapDocToExpense, (v) => { expenses = v; });
-  subListener('cheques', mapDocToCheque, (v) => { cheques = v; });
+  subListener('invoices', mapDocToInvoice, (v) => { invoices = v; }, { filterByCreator: scopeBillingByCreator });
+  subListener('salesReturns', mapDocToSalesReturn, (v) => { salesReturns = v; }, { filterByCreator: scopeBillingByCreator });
+  subListener('purchases', mapDocToPurchase, (v) => { purchases = v; }, { filterByCreator: scopeAdminOnlyByCreator });
+  subListener('payments', mapDocToPayment, (v) => { payments = v; }, { filterByCreator: scopeBillingByCreator });
+  subListener('expenses', mapDocToExpense, (v) => { expenses = v; }, { filterByCreator: scopeAdminOnlyByCreator });
+  subListener('cheques', mapDocToCheque, (v) => { cheques = v; }, { filterByCreator: scopeBillingByCreator });
 
   return () => {
     for (const u of unsubs) u();

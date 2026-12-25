@@ -3,11 +3,8 @@ import type { User } from 'firebase/auth';
 import {
   Cloud,
   KeyRound,
-  Loader2,
-  LogIn,
   LogOut,
   Mail,
-  ShieldCheck,
   UserCheck,
   X,
 } from 'lucide-react';
@@ -16,7 +13,6 @@ import {
   changeCurrentUserPassword,
   hasPasswordProvider,
   sendPasswordReset,
-  signInWithEmail,
 } from '../store/firebaseUsers';
 
 interface AuthAccountModalProps {
@@ -24,7 +20,7 @@ interface AuthAccountModalProps {
   cloudUser: User | null;
   userProfile: UserProfile | null;
   onClose: () => void;
-  onSignInGoogle: () => Promise<void>;
+  onSignInGoogle?: () => Promise<void>;
   onSignOut: () => Promise<void>;
   onToast: (message: string, tone?: 'success' | 'error') => void;
 }
@@ -34,12 +30,9 @@ export function AuthAccountModal({
   cloudUser,
   userProfile,
   onClose,
-  onSignInGoogle,
   onSignOut,
   onToast,
 }: AuthAccountModalProps) {
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
@@ -51,7 +44,6 @@ export function AuthAccountModal({
     if (open) {
       setError('');
       setInfo('');
-      setPassword('');
       setCurrentPassword('');
       setNewPassword('');
       setConfirmNewPassword('');
@@ -67,36 +59,28 @@ export function AuthAccountModal({
     return () => window.removeEventListener('keydown', onKey);
   }, [open, busy, onClose]);
 
-  if (!open) return null;
+  if (!open || !cloudUser) return null;
 
   const canChangePassword = hasPasswordProvider(cloudUser);
+  const roleLabel =
+    userProfile?.role === 'admin'
+      ? 'Admin'
+      : userProfile?.role === 'staff'
+        ? 'Staff'
+        : 'Pending';
+  const roleBadgeClass =
+    userProfile?.role === 'admin'
+      ? 'bg-emerald-100 text-emerald-900 dark:bg-emerald-950/70 dark:text-emerald-300'
+      : userProfile?.role === 'staff'
+        ? 'bg-amber-100 text-amber-900 dark:bg-amber-950/70 dark:text-amber-300'
+        : 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200';
 
-  const handleEmailSignIn = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSendPasswordReset = async () => {
     setError('');
     setInfo('');
-    if (!email.trim() || !password) {
-      setError('Enter both email address and password.');
-      return;
-    }
-    setBusy(true);
-    try {
-      await signInWithEmail(email, password);
-      onToast('Signed in to H.M TRADERS Cloud Sync');
-      onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Sign-in failed.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleForgotPassword = async () => {
-    setError('');
-    setInfo('');
-    const targetEmail = cloudUser?.email || email.trim();
+    const targetEmail = cloudUser.email?.trim() ?? '';
     if (!targetEmail || !targetEmail.includes('@')) {
-      setError('Enter your account email address above, then click Forgot Password.');
+      setError('No valid email address is linked to this account.');
       return;
     }
     setBusy(true);
@@ -141,18 +125,6 @@ export function AuthAccountModal({
     }
   };
 
-  const handleGoogleClick = async () => {
-    setError('');
-    setInfo('');
-    setBusy(true);
-    try {
-      await onSignInGoogle();
-      onClose();
-    } finally {
-      setBusy(false);
-    }
-  };
-
   return (
     <div
       className="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 dark:bg-slate-950/75"
@@ -168,7 +140,7 @@ export function AuthAccountModal({
               id="auth-account-modal-title"
               className="text-base font-semibold text-slate-900 dark:text-slate-100"
             >
-              {cloudUser ? 'Cloud Account & Security' : 'Sign In — Cloud Sync'}
+              Cloud Account &amp; Security
             </h2>
           </div>
           <button
@@ -201,226 +173,134 @@ export function AuthAccountModal({
             </div>
           )}
 
-          {!cloudUser ? (
-            <>
-              <p className="text-xs text-slate-600 dark:text-slate-400">
-                Sign in with your Admin or Staff account to sync inventory, billing, and ledgers securely across shop devices.
+          <div className="rounded-md border border-slate-200 bg-slate-50/80 p-3.5 dark:border-slate-800 dark:bg-slate-800/50">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <p className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  {userProfile?.name || cloudUser.displayName || 'Signed-in User'}
+                </p>
+                <p className="truncate font-mono text-xs text-slate-600 dark:text-slate-400">
+                  {cloudUser.email}
+                </p>
+              </div>
+              <span
+                className={`shrink-0 rounded px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide ${roleBadgeClass}`}
+              >
+                {roleLabel}
+              </span>
+            </div>
+            {userProfile?.workspaceId && (
+              <p className="mt-2 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                Workspace: {userProfile.workspaceId.slice(0, 14)}…
               </p>
+            )}
+          </div>
 
-              <form onSubmit={handleEmailSignIn} className="space-y-3" noValidate>
+          {canChangePassword ? (
+            <form
+              onSubmit={handleChangePassword}
+              className="space-y-3 rounded-md border border-slate-200 p-4 dark:border-slate-800"
+              noValidate
+            >
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200">
+                <KeyRound className="h-3.5 w-3.5 text-blue-700 dark:text-blue-400" aria-hidden="true" />
+                Change Account Password
+              </div>
+              <div>
+                <label
+                  htmlFor="change-cur-pw"
+                  className="mb-1 block text-xs text-slate-600 dark:text-slate-400"
+                >
+                  Current Password
+                </label>
+                <input
+                  id="change-cur-pw"
+                  type="password"
+                  autoComplete="current-password"
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                />
+              </div>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 <div>
                   <label
-                    htmlFor="auth-email"
-                    className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300"
+                    htmlFor="change-new-pw"
+                    className="mb-1 block text-xs text-slate-600 dark:text-slate-400"
                   >
-                    Email Address
+                    New Password
                   </label>
                   <input
-                    id="auth-email"
-                    type="email"
-                    autoComplete="username"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="name@hmtraders.pk"
-                    className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700/15 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    id="change-new-pw"
+                    type="password"
+                    autoComplete="new-password"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="Min 6 chars"
+                    className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                   />
                 </div>
                 <div>
-                  <div className="mb-1 flex items-center justify-between">
-                    <label
-                      htmlFor="auth-password"
-                      className="text-xs font-medium text-slate-700 dark:text-slate-300"
-                    >
-                      Password
-                    </label>
-                    <button
-                      type="button"
-                      onClick={handleForgotPassword}
-                      disabled={busy}
-                      className="text-[11px] font-medium text-blue-700 hover:underline dark:text-blue-400"
-                    >
-                      Forgot password?
-                    </button>
-                  </div>
+                  <label
+                    htmlFor="change-confirm-pw"
+                    className="mb-1 block text-xs text-slate-600 dark:text-slate-400"
+                  >
+                    Confirm Password
+                  </label>
                   <input
-                    id="auth-password"
+                    id="change-confirm-pw"
                     type="password"
-                    autoComplete="current-password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Enter password"
-                    className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700/15 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    autoComplete="new-password"
+                    value={confirmNewPassword}
+                    onChange={(e) => setConfirmNewPassword(e.target.value)}
+                    className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                   />
                 </div>
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="inline-flex w-full items-center justify-center gap-2 rounded-md bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-60 dark:bg-blue-600 dark:hover:bg-blue-500"
-                >
-                  {busy ? (
-                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                  ) : (
-                    <LogIn className="h-4 w-4" aria-hidden="true" />
-                  )}
-                  Sign In with Email
-                </button>
-              </form>
-
-              <div className="relative py-1">
-                <div className="absolute inset-0 flex items-center">
-                  <div className="w-full border-t border-slate-200 dark:border-slate-800" />
-                </div>
-                <div className="relative flex justify-center text-[11px] uppercase">
-                  <span className="bg-white px-2 text-slate-400 dark:bg-slate-900">or</span>
-                </div>
               </div>
-
               <button
-                type="button"
+                type="submit"
                 disabled={busy}
-                onClick={handleGoogleClick}
-                className="inline-flex w-full items-center justify-center gap-2 rounded-md border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
+                className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white"
               >
-                <ShieldCheck className="h-4 w-4 text-blue-700 dark:text-blue-400" aria-hidden="true" />
-                Continue with Google (Admin)
+                <UserCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                Update Password
               </button>
-            </>
+            </form>
           ) : (
-            <>
-              <div className="rounded-md border border-slate-200 bg-slate-50/80 p-3.5 dark:border-slate-800 dark:bg-slate-800/50">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
-                      {userProfile?.name || cloudUser.displayName || 'Signed-in User'}
-                    </p>
-                    <p className="truncate font-mono text-xs text-slate-600 dark:text-slate-400">
-                      {cloudUser.email}
-                    </p>
-                  </div>
-                  <span
-                    className={`shrink-0 rounded px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide ${
-                      userProfile?.role === 'staff'
-                        ? 'bg-amber-100 text-amber-900 dark:bg-amber-950/70 dark:text-amber-300'
-                        : 'bg-emerald-100 text-emerald-900 dark:bg-emerald-950/70 dark:text-emerald-300'
-                    }`}
-                  >
-                    {userProfile?.role === 'staff' ? 'Staff' : 'Admin'}
-                  </span>
-                </div>
-                {userProfile?.workspaceId && (
-                  <p className="mt-2 font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                    Workspace: {userProfile.workspaceId.slice(0, 14)}…
-                  </p>
-                )}
-              </div>
-
-              {canChangePassword ? (
-                <form
-                  onSubmit={handleChangePassword}
-                  className="space-y-3 rounded-md border border-slate-200 p-4 dark:border-slate-800"
-                  noValidate
-                >
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200">
-                    <KeyRound className="h-3.5 w-3.5 text-blue-700 dark:text-blue-400" aria-hidden="true" />
-                    Change Account Password
-                  </div>
-                  <div>
-                    <label
-                      htmlFor="change-cur-pw"
-                      className="mb-1 block text-xs text-slate-600 dark:text-slate-400"
-                    >
-                      Current Password
-                    </label>
-                    <input
-                      id="change-cur-pw"
-                      type="password"
-                      autoComplete="current-password"
-                      value={currentPassword}
-                      onChange={(e) => setCurrentPassword(e.target.value)}
-                      className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                    />
-                  </div>
-                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                    <div>
-                      <label
-                        htmlFor="change-new-pw"
-                        className="mb-1 block text-xs text-slate-600 dark:text-slate-400"
-                      >
-                        New Password
-                      </label>
-                      <input
-                        id="change-new-pw"
-                        type="password"
-                        autoComplete="new-password"
-                        value={newPassword}
-                        onChange={(e) => setNewPassword(e.target.value)}
-                        placeholder="Min 6 chars"
-                        className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                      />
-                    </div>
-                    <div>
-                      <label
-                        htmlFor="change-confirm-pw"
-                        className="mb-1 block text-xs text-slate-600 dark:text-slate-400"
-                      >
-                        Confirm Password
-                      </label>
-                      <input
-                        id="change-confirm-pw"
-                        type="password"
-                        autoComplete="new-password"
-                        value={confirmNewPassword}
-                        onChange={(e) => setConfirmNewPassword(e.target.value)}
-                        className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                      />
-                    </div>
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={busy}
-                    className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white"
-                  >
-                    <UserCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                    Update Password
-                  </button>
-                </form>
-              ) : (
-                <div className="rounded-md border border-slate-200 bg-slate-50/70 p-3.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-800/40 dark:text-slate-400">
-                  Signed in via Google. You can also send a password reset email if you have linked an Email/Password login.
-                </div>
-              )}
-
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3 dark:border-slate-800">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={handleForgotPassword}
-                  className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-700 hover:underline dark:text-blue-400"
-                >
-                  <Mail className="h-3.5 w-3.5" aria-hidden="true" />
-                  Send Password Reset Email
-                </button>
-
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={async () => {
-                    setBusy(true);
-                    try {
-                      await onSignOut();
-                      onClose();
-                    } finally {
-                      setBusy(false);
-                    }
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-800 hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
-                >
-                  <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-                  Sign Out
-                </button>
-              </div>
-            </>
+            <div className="rounded-md border border-slate-200 bg-slate-50/70 p-3.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-800/40 dark:text-slate-400">
+              Signed in via Google. You can also send a password reset email if you have linked an Email/Password login.
+            </div>
           )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3 dark:border-slate-800">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleSendPasswordReset}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-700 hover:underline disabled:opacity-60 dark:text-blue-400"
+            >
+              <Mail className="h-3.5 w-3.5" aria-hidden="true" />
+              Send Password Reset Email
+            </button>
+
+            <button
+              type="button"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                try {
+                  await onSignOut();
+                  onClose();
+                } finally {
+                  setBusy(false);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 rounded-md border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-800 hover:bg-red-100 disabled:opacity-60 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
+            >
+              <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+              Sign Out
+            </button>
+          </div>
         </div>
       </div>
     </div>

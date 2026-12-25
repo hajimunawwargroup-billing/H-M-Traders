@@ -133,29 +133,84 @@ export async function commitPurchaseTransaction(
   }
 
   try {
+    const touchedCostPaths: string[] = [];
     await runTransaction(db, async (tx) => {
-      const updates: { ref: ReturnType<typeof doc>; payload: Record<string, unknown> }[] = [];
+      const productUpdates: { ref: ReturnType<typeof doc>; payload: Record<string, unknown> }[] = [];
+      const costWrites: {
+        ref: ReturnType<typeof doc>;
+        kind: 'update' | 'set';
+        payload: Record<string, unknown>;
+        path: string;
+      }[] = [];
 
+      // 1. Read ALL product and productCosts docs FIRST before any writes
       for (const [productId, info] of qtyByProduct.entries()) {
         const prodRef = doc(db, 'workspaces', workspaceId, 'products', productId);
         const snap = await tx.get(prodRef);
         if (!snap.exists()) continue;
         const currentStock = Number(snap.data().stockQty ?? 0);
-        const payload: Record<string, unknown> = {
-          stockQty: roundMoney(currentStock + info.qty),
-          updatedDate: today,
-          updatedAt: serverTimestamp(),
-        };
+        productUpdates.push({
+          ref: prodRef,
+          payload: {
+            stockQty: roundMoney(currentStock + info.qty),
+            updatedDate: today,
+            updatedAt: serverTimestamp(),
+          },
+        });
+
         if (canUpdateCostPrice && info.rate > 0) {
-          payload.costPrice = roundMoney(info.rate);
+          const costRef = doc(db, 'workspaces', workspaceId, 'productCosts', productId);
+          const costSnap = await tx.get(costRef);
+          const costPath = `${wsPath}/productCosts/${productId}`;
+          if (costSnap.exists()) {
+            const existingDiscount = Number(costSnap.data().defaultPurchaseDiscount ?? 0);
+            costWrites.push({
+              ref: costRef,
+              kind: 'update',
+              path: costPath,
+              payload: {
+                productId,
+                costPrice: roundMoney(info.rate),
+                defaultPurchaseDiscount: Number.isFinite(existingDiscount)
+                  ? Math.max(0, Math.min(100, existingDiscount))
+                  : 0,
+                updatedAt: serverTimestamp(),
+              },
+            });
+          } else {
+            costWrites.push({
+              ref: costRef,
+              kind: 'set',
+              path: costPath,
+              payload: {
+                ownerId: workspaceId,
+                productId,
+                costPrice: roundMoney(info.rate),
+                defaultPurchaseDiscount: 0,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              },
+            });
+          }
         }
-        updates.push({ ref: prodRef, payload });
       }
 
-      for (const upd of updates) {
+      // 2. Apply stock-only updates to shared product docs
+      for (const upd of productUpdates) {
         tx.update(upd.ref, upd.payload);
       }
 
+      // 3. Apply Admin-only cost updates to productCosts subcollection
+      for (const cw of costWrites) {
+        if (cw.kind === 'update') {
+          tx.update(cw.ref, cw.payload);
+        } else {
+          tx.set(cw.ref, cw.payload);
+        }
+        touchedCostPaths.push(cw.path);
+      }
+
+      // 4. Create the purchase document
       const purRef = doc(db, 'workspaces', workspaceId, 'purchases', purchase.id);
       tx.set(purRef, {
         ownerId: workspaceId,
@@ -167,6 +222,9 @@ export async function commitPurchaseTransaction(
     });
 
     knownPaths.add(`${wsPath}/purchases/${purchase.id}`);
+    for (const cp of touchedCostPaths) {
+      knownPaths.add(cp);
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `${wsPath}/purchases/${purchase.id}`);
   }

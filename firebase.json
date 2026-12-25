@@ -1,0 +1,22 @@
+{
+  "auth": {
+    "providers": {
+      "anonymous": false,
+      "emailPassword": true,
+      "googleSignIn": {
+        "oAuthBrandDisplayName": "H.M TRADERS",
+        "supportEmail": "hajimunawwargroup@gmail.com",
+        "authorizedRedirectUris": [
+          "https://gen-lang-client-0957663697.firebaseapp.com/__/auth/handler",
+          "https://hm-traders.netlify.app",
+          "http://localhost:3000"
+        ]
+      }
+    }
+  },
+  "firestore": {
+    "database": "ai-studio-hmtradersinvento-34ec143c-517d-4086-bfc0-e21e0c06d1b3",
+    "rules": "firestore.rules",
+    "indexes": "firestore.indexes.json"
+  }
+}

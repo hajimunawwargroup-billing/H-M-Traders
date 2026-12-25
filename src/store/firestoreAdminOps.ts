@@ -62,7 +62,7 @@ export async function wipeWorkspaceOperationalData(
     cheques: 0,
   };
 
-  const toDelete: { sub: OperationalSubcollection; id: string; path: string }[] = [];
+  const toDelete: { sub: OperationalSubcollection | 'productCosts'; id: string; path: string }[] = [];
 
   for (const sub of OPERATIONAL_SUBCOLLECTIONS) {
     const colPath = `${wsPath}/${sub}`;
@@ -80,6 +80,26 @@ export async function wipeWorkspaceOperationalData(
     } catch (error) {
       handleFirestoreError(error, OperationType.LIST, colPath);
     }
+  }
+
+  // Also wipe isolated Admin-only productCosts subcollection
+  const productCostsPath = `${wsPath}/productCosts`;
+  try {
+    const costsQ = query(
+      collection(db, 'workspaces', workspaceId, 'productCosts'),
+      where('ownerId', '==', workspaceId),
+      limit(2500),
+    );
+    const costsSnap = await getDocs(costsQ);
+    costsSnap.forEach((docSnap) => {
+      toDelete.push({
+        sub: 'productCosts',
+        id: docSnap.id,
+        path: `${productCostsPath}/${docSnap.id}`,
+      });
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, productCostsPath);
   }
 
   const chunks = chunkArray(toDelete, MAX_FIRESTORE_BATCH_OPS);
@@ -137,6 +157,23 @@ export async function exportFullFirestoreBackup(
         workspaceDocData = serializeFirestoreValue(wsSnap.data()) as Record<string, unknown>;
       }
 
+      // Fetch isolated productCosts docs and merge real costs into exported products
+      const costsById = new Map<string, { costPrice: number; defaultPurchaseDiscount: number }>();
+      const costsSnap = await getDocs(
+        query(
+          collection(db, 'workspaces', workspaceId, 'productCosts'),
+          where('ownerId', '==', workspaceId),
+          limit(2500),
+        ),
+      );
+      costsSnap.forEach((docSnap) => {
+        const cd = docSnap.data();
+        costsById.set(docSnap.id, {
+          costPrice: Number(cd.costPrice ?? 0),
+          defaultPurchaseDiscount: Number(cd.defaultPurchaseDiscount ?? 0),
+        });
+      });
+
       for (const sub of OPERATIONAL_SUBCOLLECTIONS) {
         const q = query(
           collection(db, 'workspaces', workspaceId, sub),
@@ -146,9 +183,17 @@ export async function exportFullFirestoreBackup(
         const snap = await getDocs(q);
         const docs: SerializedFirestoreDoc[] = [];
         snap.forEach((docSnap) => {
+          const serializedData = serializeFirestoreValue(docSnap.data()) as Record<string, unknown>;
+          if (sub === 'products') {
+            const costEntry = costsById.get(docSnap.id);
+            if (costEntry) {
+              serializedData.costPrice = costEntry.costPrice;
+              serializedData.defaultPurchaseDiscount = costEntry.defaultPurchaseDiscount;
+            }
+          }
           docs.push({
             id: docSnap.id,
-            data: serializeFirestoreValue(docSnap.data()) as Record<string, unknown>,
+            data: serializedData,
           });
         });
         collectionsPayload[sub] = docs;
@@ -241,7 +286,12 @@ export async function restoreFirestoreEnvelopeToCloud(
   }
 
   // 3. Collect all operational docs and commit via chunked Firestore batches
-  type RestoreOp = { sub: OperationalSubcollection; id: string; path: string; data: Record<string, unknown> };
+  type RestoreOp = {
+    sub: OperationalSubcollection | 'productCosts';
+    id: string;
+    path: string;
+    data: Record<string, unknown>;
+  };
   const ops: RestoreOp[] = [];
 
   for (const sub of OPERATIONAL_SUBCOLLECTIONS) {
@@ -250,17 +300,54 @@ export async function restoreFirestoreEnvelopeToCloud(
       const deserialized = deserializeFirestoreValue(entry.data, (dt) =>
         Timestamp.fromDate(dt),
       ) as Record<string, unknown>;
-      ops.push({
-        sub,
-        id: entry.id,
-        path: `${wsPath}/${sub}/${entry.id}`,
-        data: {
-          ...deserialized,
-          ownerId: workspaceId,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        },
-      });
+      if (sub === 'products') {
+        const rawCost = Number(deserialized.costPrice ?? 0);
+        const rawDisc = Number(deserialized.defaultPurchaseDiscount ?? 0);
+        const safeCost = Number.isFinite(rawCost) && rawCost >= 0 ? Math.round(rawCost * 100) / 100 : 0;
+        const safeDisc = Number.isFinite(rawDisc)
+          ? Math.max(0, Math.min(100, Math.round(rawDisc * 100) / 100))
+          : 0;
+        // Strip confidential cost fields from shared product doc
+        ops.push({
+          sub: 'products',
+          id: entry.id,
+          path: `${wsPath}/products/${entry.id}`,
+          data: {
+            ...deserialized,
+            costPrice: 0,
+            defaultPurchaseDiscount: 0,
+            ownerId: workspaceId,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+        });
+        // Write real costs into Admin-only productCosts subcollection
+        ops.push({
+          sub: 'productCosts',
+          id: entry.id,
+          path: `${wsPath}/productCosts/${entry.id}`,
+          data: {
+            ownerId: workspaceId,
+            productId: entry.id,
+            costPrice: safeCost,
+            defaultPurchaseDiscount: safeDisc,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+        });
+      } else {
+        ops.push({
+          sub,
+          id: entry.id,
+          path: `${wsPath}/${sub}/${entry.id}`,
+          data: {
+            ...deserialized,
+            ownerId: workspaceId,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+        });
+      }
     }
   }
 

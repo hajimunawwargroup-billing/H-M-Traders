@@ -1,6 +1,7 @@
 import type {
   AppAccessMode,
   AppState,
+  AuditActor,
   Cheque,
   ChequeDirection,
   CompanyProfile,
@@ -64,6 +65,15 @@ export interface ProductInput {
   defaultPurchaseDiscount?: number;
   preferredSupplierId?: string;
   kgPerPcs?: number;
+  actor?: AuditActor;
+}
+
+function actorAttribution(actor?: AuditActor): { createdBy?: string; createdByName?: string } {
+  if (!actor || !actor.uid.trim()) return {};
+  return {
+    createdBy: actor.uid.trim().slice(0, 128),
+    createdByName: actor.name.trim().slice(0, 120) || actor.uid.trim().slice(0, 120),
+  };
 }
 
 function sanitizeThumbnail(raw: string | undefined): string {
@@ -164,6 +174,7 @@ export function saveProduct(state: AppState, input: ProductInput): { state: AppS
     defaultPurchaseDiscount: cleanPurchaseDiscount ?? 0,
     preferredSupplierId: cleanPreferredSupplierId ?? '',
     kgPerPcs: cleanKgPerPcs ?? 0,
+    ...actorAttribution(input.actor),
     updatedAt: today,
   };
 
@@ -194,6 +205,7 @@ export interface ProductImportBatchRow {
 
 export interface ImportProductsOptions {
   replaceExisting?: boolean;
+  actor?: AuditActor;
 }
 
 /**
@@ -329,6 +341,7 @@ export function importProductsBatch(
         defaultPurchaseDiscount: clampDiscountPercent(row.defaultPurchaseDiscount),
         preferredSupplierId: (row.preferredSupplierId ?? '').trim().slice(0, 80),
         kgPerPcs: sanitizeKgPerPcs(row.kgPerPcs),
+        ...actorAttribution(options.actor),
         updatedAt: today,
       };
 
@@ -584,6 +597,7 @@ export interface CreateInvoiceInput {
   paymentMode?: PaymentMode;
   accessMode?: AppAccessMode;
   maxStaffDiscountPercent?: number;
+  actor?: AuditActor;
 }
 
 export function createInvoice(
@@ -652,6 +666,7 @@ export function createInvoice(
     ...totals,
     totalInWords: numberToWords(totals.total),
     notes: input.notes.trim(),
+    ...actorAttribution(input.actor),
     createdAt: nowIso,
   };
 
@@ -674,6 +689,7 @@ export function createInvoice(
         cashReceived >= totals.total
           ? `Full payment on Inv #${invoice.invoiceNo}`
           : `Partial payment on Inv #${invoice.invoiceNo} (Remaining Udhaar: Rs. ${roundMoney(totals.total - cashReceived)})`,
+      ...actorAttribution(input.actor),
       createdAt: nowIso,
     };
     nextPayments = [payment, ...state.payments];
@@ -768,6 +784,7 @@ export interface CreateSalesReturnInput {
   reason: string;
   condition?: SalesReturnCondition;
   items: LineItemDraft[];
+  actor?: AuditActor;
 }
 
 export function createSalesReturn(
@@ -799,6 +816,7 @@ export function createSalesReturn(
     condition,
     items,
     total: totals.total,
+    ...actorAttribution(input.actor),
     createdAt: new Date().toISOString(),
   };
 
@@ -837,6 +855,8 @@ export interface CreatePurchaseInput {
   date: string;
   items: LineItemDraft[];
   notes: string;
+  canUpdateCostPrice?: boolean;
+  actor?: AuditActor;
 }
 
 export function createPurchase(state: AppState, input: CreatePurchaseInput): { state: AppState; purchase: Purchase } {
@@ -874,14 +894,18 @@ export function createPurchase(state: AppState, input: CreatePurchaseInput): { s
     items,
     ...totals,
     notes: input.notes.trim(),
+    ...actorAttribution(input.actor),
     createdAt: new Date().toISOString(),
   };
 
-  // Add stock AND refresh product costPrice from latest purchase rate
+  // Add stock AND optionally refresh product costPrice from latest purchase rate
+  const shouldUpdateCost = input.canUpdateCostPrice !== false;
   const latestCostByProduct = new Map<string, number>();
-  for (const item of items) {
-    if (item.productId && item.rate > 0) {
-      latestCostByProduct.set(item.productId, item.rate);
+  if (shouldUpdateCost) {
+    for (const item of items) {
+      if (item.productId && item.rate > 0) {
+        latestCostByProduct.set(item.productId, item.rate);
+      }
     }
   }
   const products = adjustProductStock(state.products, items, 1).map((p) => {
@@ -926,6 +950,7 @@ export interface PartyInput {
   creditLimit?: number;
   creditTermsDays?: number;
   notes?: string;
+  actor?: AuditActor;
 }
 
 export function saveParty(state: AppState, input: PartyInput): { state: AppState; party: Party } {
@@ -982,6 +1007,7 @@ export function saveParty(state: AppState, input: PartyInput): { state: AppState
     creditLimit: safeCreditLimit,
     creditTermsDays: safeTerms,
     notes: input.notes?.trim() || '',
+    ...actorAttribution(input.actor),
     createdAt: new Date().toISOString(),
   };
 
@@ -1005,6 +1031,7 @@ export interface PaymentInput {
   mode: PaymentMode;
   reference: string;
   notes: string;
+  actor?: AuditActor;
 }
 
 export function recordPayment(state: AppState, input: PaymentInput): { state: AppState; payment: Payment } {
@@ -1028,6 +1055,7 @@ export function recordPayment(state: AppState, input: PaymentInput): { state: Ap
     mode: input.mode,
     reference: input.reference.trim(),
     notes: input.notes.trim(),
+    ...actorAttribution(input.actor),
     createdAt: new Date().toISOString(),
   };
 
@@ -1050,6 +1078,7 @@ export interface ExpenseInput {
   amount: number;
   mode: PaymentMode;
   description: string;
+  actor?: AuditActor;
 }
 
 export function recordExpense(state: AppState, input: ExpenseInput): { state: AppState; expense: Expense } {
@@ -1066,6 +1095,7 @@ export function recordExpense(state: AppState, input: ExpenseInput): { state: Ap
     amount,
     mode: input.mode,
     description: input.description.trim() || input.category,
+    ...actorAttribution(input.actor),
     createdAt: new Date().toISOString(),
   };
 
@@ -1091,6 +1121,7 @@ export interface ChequeInput {
   issueDate: string;
   dueDate: string;
   remarks: string;
+  actor?: AuditActor;
 }
 
 export function recordCheque(state: AppState, input: ChequeInput): { state: AppState; cheque: Cheque } {
@@ -1126,6 +1157,7 @@ export function recordCheque(state: AppState, input: ChequeInput): { state: AppS
     remarks: input.remarks.trim(),
     bounceReason: '',
     clearedPaymentId: '',
+    ...actorAttribution(input.actor),
     createdAt: new Date().toISOString(),
   };
 
@@ -1143,6 +1175,7 @@ export function markChequeCleared(
   state: AppState,
   chequeId: string,
   clearingDate: string = getTodayIso(),
+  actor?: AuditActor,
 ): { state: AppState; cheque: Cheque; payment: Payment | null; alreadyCleared: boolean } {
   const cheques = state.cheques ?? [];
   const target = cheques.find((c) => c.id === chequeId);
@@ -1175,6 +1208,7 @@ export function markChequeCleared(
     notes: target.remarks
       ? `PDC cleared — ${target.remarks}`
       : `Post-dated cheque #${target.chequeNo} cleared (${target.bankName})`,
+    ...actorAttribution(actor),
     createdAt: new Date().toISOString(),
   };
 

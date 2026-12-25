@@ -1,12 +1,16 @@
 import { deleteApp, initializeApp, type FirebaseApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import {
+  clearIndexedDbPersistence,
+  disableNetwork,
   doc,
+  enableNetwork,
   getDocFromServer,
   getFirestore,
   initializeFirestore,
   persistentLocalCache,
   persistentMultipleTabManager,
+  terminate,
   waitForPendingWrites,
   type Firestore,
 } from 'firebase/firestore';
@@ -84,6 +88,7 @@ export const db: Firestore = initPersistentFirestore();
 export const firestorePersistenceMode: FirestorePersistenceMode = persistenceMode;
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 /**
  * Creates a short-lived secondary Firebase App instance used exclusively by an Admin
@@ -107,6 +112,27 @@ export async function waitForFirestorePendingWrites(): Promise<void> {
     await waitForPendingWrites(db);
   } catch {
     // Ignore transient network interruption while flushing queued offline writes
+  }
+}
+
+export async function reconnectFirestoreNetwork(): Promise<void> {
+  await enableNetwork(db);
+  await waitForPendingWrites(db);
+}
+
+export async function forceCycleFirestoreNetwork(): Promise<void> {
+  await disableNetwork(db);
+  await enableNetwork(db);
+}
+
+export async function clearFirestoreOfflineCacheAndReload(): Promise<void> {
+  try {
+    await terminate(db);
+    await clearIndexedDbPersistence(db);
+  } finally {
+    if (typeof window !== 'undefined') {
+      window.location.reload();
+    }
   }
 }
 

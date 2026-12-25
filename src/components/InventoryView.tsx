@@ -18,7 +18,7 @@ import {
   type Product,
   type ProductCategory,
 } from '../types/models';
-import { getRolePermissions } from '../utils/accessControl';
+import { extractDistinctCreators, getRolePermissions } from '../utils/accessControl';
 import { containsUrdu, formatCurrency, getStockStatus } from '../utils/calculations';
 import { buildLowStockSummary } from '../utils/lowStockAlerts';
 import { buildProductsCsv, triggerFileDownload } from '../utils/exportBackup';
@@ -66,6 +66,7 @@ export function InventoryView({
   const [brandFilter, setBrandFilter] = useState<'All' | string>('All');
   const [categoryFilter, setCategoryFilter] = useState<'All' | ProductCategory>('All');
   const [stockFilter, setStockFilter] = useState<StockFilter>(initialLowStockOnly ? 'low' : 'all');
+  const [staffFilter, setStaffFilter] = useState('all');
   const [showAllAlerts, setShowAllAlerts] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const selectAllRef = useRef<HTMLInputElement>(null);
@@ -90,6 +91,8 @@ export function InventoryView({
     return Array.from(seen.values()).sort((a, b) => a.localeCompare(b));
   }, [products]);
 
+  const creatorOptions = useMemo(() => extractDistinctCreators(products), [products]);
+
   const alertSummary = useMemo(() => buildLowStockSummary(products), [products]);
   const visibleAlerts = showAllAlerts ? alertSummary.items : alertSummary.items.slice(0, 4);
   const hasOutOfStock = alertSummary.outOfStockCount > 0;
@@ -98,6 +101,9 @@ export function InventoryView({
     const q = search.trim().toLowerCase();
     const targetBrand = brandFilter.trim().toLowerCase();
     return products.filter((p) => {
+      if (accessMode === 'owner' && staffFilter !== 'all' && p.createdBy !== staffFilter) {
+        return false;
+      }
       if (brandFilter !== 'All' && (p.brand ?? '').trim().toLowerCase() !== targetBrand) {
         return false;
       }
@@ -116,7 +122,7 @@ export function InventoryView({
         p.category.toLowerCase().includes(q)
       );
     });
-  }, [products, search, brandFilter, categoryFilter, stockFilter]);
+  }, [products, search, brandFilter, categoryFilter, stockFilter, accessMode, staffFilter]);
 
   const totalValue = useMemo(
     () => filtered.reduce((sum, p) => sum + Math.max(0, p.stockQty) * p.rate, 0),
@@ -436,6 +442,22 @@ export function InventoryView({
             ))}
           </select>
 
+          {accessMode === 'owner' && creatorOptions.length > 0 && (
+            <select
+              aria-label="Filter products by staff user"
+              value={staffFilter}
+              onChange={(e) => setStaffFilter(e.target.value)}
+              className="rounded-md border border-slate-300 bg-white px-2.5 py-2 text-sm text-slate-800 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:focus:border-blue-500"
+            >
+              <option value="all">All Staff / Users</option>
+              {creatorOptions.map((c) => (
+                <option key={c.uid} value={c.uid}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          )}
+
           <div
             className="inline-flex rounded-md border border-slate-200 bg-slate-100 p-0.5 dark:border-slate-800 dark:bg-slate-900"
             role="group"
@@ -559,7 +581,7 @@ export function InventoryView({
                 ? 'No products in your catalog yet. Add a product or import an Excel/CSV file.'
                 : 'No products match your current filter.'}
             </p>
-            {(search || brandFilter !== 'All' || categoryFilter !== 'All' || stockFilter !== 'all') && (
+            {(search || brandFilter !== 'All' || categoryFilter !== 'All' || stockFilter !== 'all' || staffFilter !== 'all') && (
               <button
                 type="button"
                 onClick={() => {
@@ -567,6 +589,7 @@ export function InventoryView({
                   setBrandFilter('All');
                   setCategoryFilter('All');
                   setStockFilter('all');
+                  setStaffFilter('all');
                 }}
                 className="mt-3 text-sm font-medium text-blue-700 hover:underline dark:text-blue-400"
               >
@@ -663,6 +686,11 @@ export function InventoryView({
                               />
                             </div>
                           )}
+                          {product.createdByName && (
+                            <div className="mt-0.5 text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                              by {product.createdByName}
+                            </div>
+                          )}
                         </div>
                       </div>
                     </td>
@@ -724,14 +752,16 @@ export function InventoryView({
                             Restock
                           </button>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => onEditProduct(product)}
-                          aria-label={`Edit ${product.name}`}
-                          className="rounded p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
-                        >
-                          <Pencil className="h-4 w-4" />
-                        </button>
+                        {perms.canBulkUpdatePrices && (
+                          <button
+                            type="button"
+                            onClick={() => onEditProduct(product)}
+                            aria-label={`Edit ${product.name}`}
+                            className="rounded p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+                          >
+                            <Pencil className="h-4 w-4" />
+                          </button>
+                        )}
                         {perms.canDeleteRecords && (
                           <button
                             type="button"

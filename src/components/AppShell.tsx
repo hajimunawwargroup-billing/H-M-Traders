@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   BookOpen,
+  ChevronDown,
   Cloud,
   FileText,
   LayoutDashboard,
@@ -20,7 +21,13 @@ import {
   X,
 } from 'lucide-react';
 import type { UsePWAInstallResult } from '../hooks/usePWAInstall';
-import type { AppAccessMode, CompanyProfile, UserRole, ViewId } from '../types/models';
+import type {
+  AppAccessMode,
+  CompanyProfile,
+  SyncErrorEntry,
+  UserRole,
+  ViewId,
+} from '../types/models';
 import {
   resolveConnectivityStatus,
   type CloudSyncState,
@@ -28,16 +35,21 @@ import {
 import type { ThemeMode } from '../utils/theme';
 import { BrandLogo } from './BrandLogo';
 import { PWAInstallButton } from './PWAInstallButton';
+import { SyncControlPanel } from './SyncControlPanel';
 
 export type { CloudSyncState };
 
-interface AppShellProps {
+export interface AppShellProps {
   activeView: ViewId;
   company: CompanyProfile;
   lowStockCount: number;
   theme: ThemeMode;
   isOnline: boolean;
   hasPendingOfflineWrites?: boolean;
+  pendingWriteCount?: number;
+  lastSyncedAt?: string | null;
+  firestorePersistenceMode?: string;
+  syncErrors?: SyncErrorEntry[];
   pwa: UsePWAInstallResult;
   cloudUserEmail: string | null;
   userRole?: UserRole | null;
@@ -45,7 +57,10 @@ interface AppShellProps {
   accessMode: AppAccessMode;
   canToggleAccessMode?: boolean;
   showTopNewInvoice?: boolean;
-  onToggleAccessMode: () => void;
+  onToggleAccessMode?: () => void;
+  onManualSyncNow?: () => Promise<void>;
+  onClearSyncErrors?: () => void;
+  onResetOfflineCache?: () => Promise<void>;
   onToggleTheme: () => void;
   onNavigate: (view: ViewId) => void;
   onQuickNewInvoice: () => void;
@@ -74,14 +89,19 @@ export function AppShell({
   theme,
   isOnline,
   hasPendingOfflineWrites = false,
+  pendingWriteCount = 0,
+  lastSyncedAt = null,
+  firestorePersistenceMode,
+  syncErrors = [],
   pwa,
   cloudUserEmail,
   userRole = null,
   cloudSyncState,
   accessMode,
-  canToggleAccessMode = true,
   showTopNewInvoice = true,
-  onToggleAccessMode,
+  onManualSyncNow,
+  onClearSyncErrors,
+  onResetOfflineCache,
   onToggleTheme,
   onNavigate,
   onQuickNewInvoice,
@@ -94,18 +114,42 @@ export function AppShell({
   children,
 }: AppShellProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [syncPanelOpen, setSyncPanelOpen] = useState(false);
+  const [syncBusy, setSyncBusy] = useState(false);
+
+  const effectivePendingWrites =
+    pendingWriteCount > 0 || hasPendingOfflineWrites;
 
   const connectivity = resolveConnectivityStatus({
     isOnline,
     cloudSignedIn: Boolean(cloudUserEmail),
     cloudSyncState,
-    hasPendingOfflineWrites,
+    hasPendingOfflineWrites: effectivePendingWrites,
   });
+
+  const handleCloseSyncPanel = useCallback(() => {
+    setSyncPanelOpen(false);
+  }, []);
+
+  const handleManualSyncNow = useCallback(async () => {
+    if (!onManualSyncNow || syncBusy) return;
+    setSyncBusy(true);
+    try {
+      await onManualSyncNow();
+    } finally {
+      setSyncBusy(false);
+    }
+  }, [onManualSyncNow, syncBusy]);
+
+  const handleClearSyncErrors = useCallback(() => {
+    onClearSyncErrors?.();
+  }, [onClearSyncErrors]);
 
   // Global keyboard shortcuts when user is not typing in a field or interacting with a modal dialog
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (syncPanelOpen) return;
       if (document.querySelector('[role="dialog"][aria-modal="true"]')) {
         return;
       }
@@ -145,7 +189,7 @@ export function AppShell({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onNavigate, onQuickNewInvoice, onQuickNewPurchase]);
+  }, [onNavigate, onQuickNewInvoice, onQuickNewPurchase, syncPanelOpen]);
 
   const handleNavClick = (view: ViewId) => {
     onNavigate(view);
@@ -335,7 +379,7 @@ export function AppShell({
           Quick-Start Guide (Print)
         </button>
 
-        {accessMode === 'owner' && (
+        {accessMode === 'owner' && userRole !== 'staff' && (
           <button
             type="button"
             onClick={() => {
@@ -415,76 +459,94 @@ export function AppShell({
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
-            {/* Live Connectivity & Sync Status Pill */}
-            <div
-              role="status"
-              aria-live="polite"
-              data-testid="connectivity-status-pill"
-              data-status-tone={connectivity.tone}
-              title={connectivity.detail}
-              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap ${
-                connectivity.tone === 'green'
-                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300'
-                  : connectivity.tone === 'blue'
-                  ? 'border-blue-200 bg-blue-50 text-blue-800 dark:border-blue-800/70 dark:bg-blue-950/50 dark:text-blue-300'
-                  : 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700/80 dark:bg-amber-950/60 dark:text-amber-300'
-              }`}
-            >
-              {connectivity.tone === 'blue' ? (
-                <Loader2 className="h-3 w-3 animate-spin shrink-0" aria-hidden="true" />
-              ) : (
-                <span
-                  className={`h-2 w-2 shrink-0 rounded-full ${
-                    connectivity.tone === 'green'
-                      ? 'bg-emerald-500'
-                      : 'bg-amber-500'
+            {/* Live Connectivity & Sync Status Pill + Control Panel */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setSyncPanelOpen((prev) => !prev)}
+                data-testid="connectivity-status-pill"
+                data-status-tone={connectivity.tone}
+                aria-expanded={syncPanelOpen}
+                aria-haspopup="dialog"
+                title={connectivity.detail}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-blue-700 dark:focus-visible:outline-blue-400 ${
+                  connectivity.tone === 'green'
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100/80 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-950/80'
+                    : connectivity.tone === 'blue'
+                    ? 'border-blue-200 bg-blue-50 text-blue-800 hover:bg-blue-100/80 dark:border-blue-800/70 dark:bg-blue-950/50 dark:text-blue-300 dark:hover:bg-blue-950/80'
+                    : 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100/80 dark:border-amber-700/80 dark:bg-amber-950/60 dark:text-amber-300 dark:hover:bg-amber-950/90'
+                }`}
+              >
+                {connectivity.tone === 'blue' ? (
+                  <Loader2 className="h-3 w-3 animate-spin shrink-0" aria-hidden="true" />
+                ) : (
+                  <span
+                    className={`h-2 w-2 shrink-0 rounded-full ${
+                      connectivity.tone === 'green'
+                        ? 'bg-emerald-500'
+                        : 'bg-amber-500'
+                    }`}
+                    aria-hidden="true"
+                  />
+                )}
+                <span className="hidden sm:inline">{connectivity.label}</span>
+                <span className="sm:hidden">
+                  {connectivity.tone === 'green'
+                    ? 'Online'
+                    : connectivity.tone === 'blue'
+                    ? 'Syncing'
+                    : 'Offline'}
+                </span>
+                {pendingWriteCount > 0 && (
+                  <span
+                    className="rounded-full bg-blue-600/15 px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none tabular-nums text-blue-800 dark:bg-blue-400/20 dark:text-blue-200"
+                    title={`${pendingWriteCount} pending offline write${pendingWriteCount === 1 ? '' : 's'}`}
+                  >
+                    {pendingWriteCount}
+                  </span>
+                )}
+                {syncErrors.length > 0 && (
+                  <span
+                    className="h-1.5 w-1.5 shrink-0 rounded-full bg-red-500"
+                    aria-label={`${syncErrors.length} sync error${syncErrors.length === 1 ? '' : 's'}`}
+                    title={`${syncErrors.length} sync error${syncErrors.length === 1 ? '' : 's'}`}
+                  />
+                )}
+                <ChevronDown
+                  className={`h-3 w-3 shrink-0 opacity-70 transition-transform ${
+                    syncPanelOpen ? 'rotate-180' : ''
                   }`}
                   aria-hidden="true"
                 />
-              )}
-              <span className="hidden sm:inline">{connectivity.label}</span>
-              <span className="sm:hidden">
-                {connectivity.tone === 'green'
-                  ? 'Online'
-                  : connectivity.tone === 'blue'
-                  ? 'Syncing'
-                  : 'Offline'}
-              </span>
+              </button>
+
+              <SyncControlPanel
+                open={syncPanelOpen}
+                isOnline={isOnline}
+                cloudSignedIn={Boolean(cloudUserEmail)}
+                cloudSyncState={cloudSyncState}
+                pendingWriteCount={pendingWriteCount}
+                lastSyncedAt={lastSyncedAt}
+                firestorePersistenceMode={firestorePersistenceMode}
+                syncErrors={syncErrors}
+                syncBusy={syncBusy}
+                onClose={handleCloseSyncPanel}
+                onManualSyncNow={handleManualSyncNow}
+                onClearSyncErrors={handleClearSyncErrors}
+                onResetOfflineCache={onResetOfflineCache}
+              />
             </div>
 
-            {canToggleAccessMode ? (
-              <button
-                type="button"
-                onClick={onToggleAccessMode}
-                data-testid="access-mode-toggle"
-                aria-label={
-                  accessMode === 'owner'
-                    ? 'Switch to Staff Mode (Lock sensitive data)'
-                    : 'Unlock Owner Mode (Requires 4-digit PIN)'
-                }
-                title={
-                  accessMode === 'owner'
-                    ? 'Click to lock into Staff Mode'
-                    : 'Click to enter Owner PIN and unlock'
-                }
-                className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-                  accessMode === 'staff'
-                    ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 dark:border-amber-700/80 dark:bg-amber-950/60 dark:text-amber-300 dark:hover:bg-amber-950'
-                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
-                }`}
+            {/* Authoritative Role Badge */}
+            {userRole === 'admin' ? (
+              <div
+                data-testid="role-badge-admin"
+                title="Signed in as verified Admin — full access enabled"
+                className="inline-flex items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 whitespace-nowrap dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300"
               >
-                {accessMode === 'staff' ? (
-                  <>
-                    <Lock className="h-3.5 w-3.5 text-amber-700 dark:text-amber-400" aria-hidden="true" />
-                    <span>Staff Mode</span>
-                  </>
-                ) : (
-                  <>
-                    <ShieldCheck className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
-                    <span>Owner Mode</span>
-                  </>
-                )}
-              </button>
+                <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                <span>Admin</span>
+              </div>
             ) : (
               <div
                 data-testid="staff-account-locked-badge"

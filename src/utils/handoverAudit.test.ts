@@ -115,7 +115,23 @@ test('RBAC Staff discount cap & Firebase Staff role lock', () => {
     active: true,
   };
   assert.equal(resolveEffectiveAccessMode('owner', staffProfile), 'staff');
-  assert.equal(resolveEffectiveAccessMode('owner', null), 'owner');
+  assert.equal(resolveEffectiveAccessMode('owner', null), 'staff');
+
+  const activeAdminProfile: UserProfile = {
+    uid: 'admin_1',
+    name: 'H.M Traders Admin',
+    email: 'hajimunawwargroup@gmail.com',
+    role: 'admin',
+    workspaceId: 'admin_1',
+    active: true,
+    canViewAllRecords: true,
+  };
+  const inactiveAdminProfile: UserProfile = {
+    ...activeAdminProfile,
+    active: false,
+  };
+  assert.equal(resolveEffectiveAccessMode('staff', activeAdminProfile), 'owner');
+  assert.equal(resolveEffectiveAccessMode('owner', inactiveAdminProfile), 'staff');
 
   // Direct discount helper checks
   assert.equal(validateInvoiceDiscountForRole(1000, 100, 'staff', 10).ok, true);

@@ -30,7 +30,7 @@ import type {
   Purchase,
   SalesReturn,
 } from '../types/models';
-import { getRolePermissions } from '../utils/accessControl';
+import { extractDistinctCreators, getRolePermissions } from '../utils/accessControl';
 import {
   AGING_BUCKET_META,
   computeOverdueAging,
@@ -125,8 +125,11 @@ export function AccountsView({
   // Cheques (PDC) filter & inline bounce reason state
   const [chequeDirFilter, setChequeDirFilter] = useState<'all' | ChequeDirection>('all');
   const [chequeStatusFilter, setChequeStatusFilter] = useState<'all' | ChequeStatus>('all');
+  const [chequeStaffFilter, setChequeStaffFilter] = useState('all');
   const [bouncingChequeId, setBouncingChequeId] = useState<string | null>(null);
   const [bounceReasonDraft, setBounceReasonDraft] = useState('');
+
+  const chequeCreatorOptions = useMemo(() => extractDistinctCreators(cheques), [cheques]);
 
   useEffect(() => {
     setAccountsTab(initialTab);
@@ -154,6 +157,9 @@ export function AccountsView({
   const filteredCheques = useMemo(() => {
     const q = search.trim().toLowerCase();
     return cheques.filter((c) => {
+      if (accessMode === 'owner' && chequeStaffFilter !== 'all' && c.createdBy !== chequeStaffFilter) {
+        return false;
+      }
       if (chequeDirFilter !== 'all' && c.direction !== chequeDirFilter) return false;
       if (chequeStatusFilter !== 'all' && c.status !== chequeStatusFilter) return false;
       if (!q) return true;
@@ -164,7 +170,7 @@ export function AccountsView({
         c.remarks.toLowerCase().includes(q)
       );
     });
-  }, [cheques, chequeDirFilter, chequeStatusFilter, search]);
+  }, [cheques, chequeDirFilter, chequeStatusFilter, search, accessMode, chequeStaffFilter]);
 
   const chequeTotals = useMemo(() => {
     let pendingReceived = 0;
@@ -595,6 +601,21 @@ export function AccountsView({
                 <option value="Cleared">Cleared</option>
                 <option value="Bounced">Bounced</option>
               </select>
+              {accessMode === 'owner' && chequeCreatorOptions.length > 0 && (
+                <select
+                  aria-label="Filter cheques by staff user"
+                  value={chequeStaffFilter}
+                  onChange={(e) => setChequeStaffFilter(e.target.value)}
+                  className="rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                >
+                  <option value="all">All Staff / Users</option>
+                  {chequeCreatorOptions.map((c) => (
+                    <option key={c.uid} value={c.uid}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -662,6 +683,11 @@ export function AccountsView({
                               : 'Issued (Supplier)'}
                             {chq.remarks ? ` · ${chq.remarks}` : ''}
                           </div>
+                          {chq.createdByName && (
+                            <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                              by {chq.createdByName}
+                            </div>
+                          )}
                         </td>
                         <td className="px-4 py-3 whitespace-nowrap">
                           <div className="font-medium text-slate-900 dark:text-slate-100">
@@ -1057,6 +1083,11 @@ export function AccountsView({
                               <div className="text-slate-500 dark:text-slate-400">
                                 {entry.description}
                               </div>
+                              {paymentRecord?.createdByName && (
+                                <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                                  by {paymentRecord.createdByName}
+                                </div>
+                              )}
                             </td>
                             <td className="px-4 py-2.5 text-right font-mono text-slate-800 tabular-nums whitespace-nowrap dark:text-slate-200">
                               {entry.debit > 0 ? formatCurrency(entry.debit, false) : '—'}

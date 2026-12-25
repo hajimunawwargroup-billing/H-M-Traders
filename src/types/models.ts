@@ -41,8 +41,22 @@ export interface UserProfile {
   role: UserRole;
   workspaceId: string;
   active: boolean;
+  canViewAllRecords?: boolean;
   createdAt?: string;
   updatedAt?: string;
+}
+
+export interface AuditActor {
+  uid: string;
+  name: string;
+}
+
+export interface SyncErrorEntry {
+  id: string;
+  timestamp: string;
+  operation: string;
+  path: string | null;
+  message: string;
 }
 
 export type SalesReturnCondition = 'resellable' | 'damaged';
@@ -121,6 +135,8 @@ export interface Product {
   preferredSupplierId?: string;
   kgPerPcs?: number;
   thumbnailDataUrl?: string;
+  createdBy?: string;
+  createdByName?: string;
   updatedAt: string;
 }
 
@@ -139,6 +155,8 @@ export interface Party {
   creditLimit?: number;
   creditTermsDays?: number;
   notes?: string;
+  createdBy?: string;
+  createdByName?: string;
   createdAt: string;
 }
 
@@ -175,6 +193,8 @@ export interface Invoice {
   total: number;
   totalInWords: string;
   notes: string;
+  createdBy?: string;
+  createdByName?: string;
   createdAt: string;
 }
 
@@ -190,6 +210,8 @@ export interface SalesReturn {
   condition?: SalesReturnCondition;
   items: LineItem[];
   total: number;
+  createdBy?: string;
+  createdByName?: string;
   createdAt: string;
 }
 
@@ -206,6 +228,8 @@ export interface Purchase {
   totalTax: number;
   total: number;
   notes: string;
+  createdBy?: string;
+  createdByName?: string;
   createdAt: string;
 }
 
@@ -220,6 +244,8 @@ export interface Payment {
   mode: PaymentMode;
   reference: string;
   notes: string;
+  createdBy?: string;
+  createdByName?: string;
   createdAt: string;
 }
 
@@ -238,6 +264,8 @@ export interface Cheque {
   remarks: string;
   bounceReason?: string;
   clearedPaymentId?: string;
+  createdBy?: string;
+  createdByName?: string;
   createdAt: string;
 }
 
@@ -249,6 +277,8 @@ export interface Expense {
   amount: number;
   mode: PaymentMode;
   description: string;
+  createdBy?: string;
+  createdByName?: string;
   createdAt: string;
 }
 

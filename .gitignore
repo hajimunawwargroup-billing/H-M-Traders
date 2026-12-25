@@ -1,6 +1,10 @@
 node_modules/
 build/
 dist/
+dev-dist/
+.firebase/
+firebase-debug*.log
+.netlify/
 coverage/
 .DS_Store
 *.log

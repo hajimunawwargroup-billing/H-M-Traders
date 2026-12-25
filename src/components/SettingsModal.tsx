@@ -8,11 +8,11 @@ import {
   FileSpreadsheet,
   Globe,
   HelpCircle,
+  KeyRound,
   Loader2,
   Lock,
   Percent,
   Phone,
-  RotateCcw,
   Server,
   ShieldAlert,
   Trash2,
@@ -29,7 +29,9 @@ import {
   hasPasswordProvider,
   listWorkspaceUsers,
   reauthenticateCurrentUser,
+  sendPasswordReset,
   setStaffActiveStatus,
+  setStaffViewAllPermission,
 } from '../store/firebaseUsers';
 import {
   exportFullFirestoreBackup,
@@ -60,7 +62,7 @@ interface SettingsModalProps {
   onSave: (company: CompanyProfile) => void;
   onRestoreValidatedBackup: (validated: Extract<ValidatedBackupResult, { ok: true }>) => Promise<void>;
   onWipeDemoData: () => Promise<void>;
-  onRequestReset: () => void;
+  onRequestReset?: () => void;
   onOpenQuickStartGuide: () => void;
   onToast: (message: string, tone?: 'success' | 'error') => void;
 }
@@ -81,7 +83,6 @@ export function SettingsModal({
   onSave,
   onRestoreValidatedBackup,
   onWipeDemoData,
-  onRequestReset,
   onOpenQuickStartGuide,
   onToast,
 }: SettingsModalProps) {
@@ -96,6 +97,7 @@ export function SettingsModal({
   const [staffEmail, setStaffEmail] = useState('');
   const [staffPassword, setStaffPassword] = useState('');
   const [staffBusy, setStaffBusy] = useState(false);
+  const [staffActionUid, setStaffActionUid] = useState<string | null>(null);
   const [staffMessage, setStaffMessage] = useState('');
 
   // Backup & Restore state
@@ -299,12 +301,51 @@ export function SettingsModal({
   const handleToggleStaffActive = async (target: UserProfile) => {
     if (target.role === 'admin') return;
     setUploadError('');
+    setStaffActionUid(target.uid);
     try {
       await setStaffActiveStatus(target.uid, !target.active);
       onToast(`${target.name} ${!target.active ? 'activated' : 'deactivated'}`);
       await loadUsers();
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : 'Could not update staff status.');
+    } finally {
+      setStaffActionUid(null);
+    }
+  };
+
+  const handleToggleStaffViewAll = async (target: UserProfile) => {
+    if (target.role === 'admin') return;
+    setUploadError('');
+    setStaffActionUid(target.uid);
+    const nextValue = !target.canViewAllRecords;
+    try {
+      await setStaffViewAllPermission(target.uid, nextValue);
+      onToast(
+        `${target.name}: ${nextValue ? 'View All Billing enabled' : 'Restricted to Own Records Only'}`,
+      );
+      await loadUsers();
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : 'Could not update staff data scope.');
+    } finally {
+      setStaffActionUid(null);
+    }
+  };
+
+  const handleSendStaffPasswordReset = async (target: UserProfile) => {
+    if (!target.email) {
+      setUploadError('This staff account does not have an email address.');
+      return;
+    }
+    setUploadError('');
+    setStaffActionUid(target.uid);
+    try {
+      await sendPasswordReset(target.email);
+      setStaffMessage(`Password reset email sent to ${target.email}.`);
+      onToast(`Reset email sent to ${target.email}`);
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : 'Could not send password reset email.');
+    } finally {
+      setStaffActionUid(null);
     }
   };
 
@@ -661,30 +702,20 @@ export function SettingsModal({
 
               <PWAInstallButton pwa={pwa} variant="settings" />
 
-              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4 dark:border-slate-800">
+              <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-200 pt-4 dark:border-slate-800">
                 <button
                   type="button"
-                  onClick={onRequestReset}
-                  className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-red-700 dark:text-slate-400 dark:hover:text-red-400"
+                  onClick={onClose}
+                  className="rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
                 >
-                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                  Load Sample Dataset (Local)
+                  Cancel
                 </button>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={onClose}
-                    className="rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    className="rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500"
-                  >
-                    Save Settings
-                  </button>
-                </div>
+                <button
+                  type="submit"
+                  className="rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500"
+                >
+                  Save Settings
+                </button>
               </div>
             </form>
           )}
@@ -702,9 +733,11 @@ export function SettingsModal({
                   <strong className="text-slate-900 dark:text-slate-200">
                     {normalizeMaxStaffDiscount(company.maxStaffDiscountPercent)}% max discount
                   </strong>
-                  ), record Stock-In purchases, process returns, and collect receipts. Staff are
-                  strictly blocked in both UI and Firestore rules from deleting records, seeing cost
-                  prices / profit reports, running backups/wipes, or editing system settings.
+                  ), record Stock-In purchases, process returns, and collect receipts. By default,
+                  every Staff user sees only records attributed to them (
+                  <span className="font-mono text-[11px]">createdBy</span>). Admins can grant{' '}
+                  <strong>View All Billing</strong> per user below, while Purchases, Expenses, Cost
+                  Prices, and Profit remain strictly Admin-only.
                 </p>
               </div>
 
@@ -817,50 +850,91 @@ export function SettingsModal({
                       </div>
                     ) : (
                       <ul className="divide-y divide-slate-100 dark:divide-slate-800">
-                        {workspaceUsers.map((u) => (
-                          <li
-                            key={u.uid}
-                            className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs"
-                          >
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-2">
-                                <span className="font-semibold text-slate-900 dark:text-slate-100">
-                                  {u.name}
-                                </span>
-                                <span
-                                  className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
-                                    u.role === 'admin'
-                                      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300'
-                                      : 'bg-blue-100 text-blue-800 dark:bg-blue-950/70 dark:text-blue-300'
-                                  }`}
-                                >
-                                  {u.role}
-                                </span>
-                                {!u.active && (
-                                  <span className="rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-red-800 dark:bg-red-950/70 dark:text-red-300">
-                                    Disabled
+                        {workspaceUsers.map((u) => {
+                          const rowBusy = staffActionUid === u.uid;
+                          const canViewAll = u.canViewAllRecords === true;
+                          return (
+                            <li
+                              key={u.uid}
+                              className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs"
+                            >
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-semibold text-slate-900 dark:text-slate-100">
+                                    {u.name}
                                   </span>
-                                )}
+                                  <span
+                                    className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                                      u.role === 'admin'
+                                        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300'
+                                        : 'bg-blue-100 text-blue-800 dark:bg-blue-950/70 dark:text-blue-300'
+                                    }`}
+                                  >
+                                    {u.role}
+                                  </span>
+                                  {u.role === 'staff' && (
+                                    <span
+                                      className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                        canViewAll
+                                          ? 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950/70 dark:text-indigo-300'
+                                          : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                                      }`}
+                                    >
+                                      {canViewAll ? 'View All Billing' : 'Own Records Only'}
+                                    </span>
+                                  )}
+                                  {!u.active && (
+                                    <span className="rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-red-800 dark:bg-red-950/70 dark:text-red-300">
+                                      Disabled
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                                  {u.email}
+                                </div>
                               </div>
-                              <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                                {u.email}
-                              </div>
-                            </div>
-                            {u.role === 'staff' && (
-                              <button
-                                type="button"
-                                onClick={() => void handleToggleStaffActive(u)}
-                                className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold ${
-                                  u.active
-                                    ? 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300'
-                                    : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300'
-                                }`}
-                              >
-                                {u.active ? 'Deactivate' : 'Activate'}
-                              </button>
-                            )}
-                          </li>
-                        ))}
+                              {u.role === 'staff' && (
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={rowBusy}
+                                    onClick={() => void handleToggleStaffViewAll(u)}
+                                    title="Toggle whether this staff user can view all invoices/returns/payments/cheques or only their own"
+                                    className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold disabled:opacity-60 ${
+                                      canViewAll
+                                        ? 'border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-300'
+                                        : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+                                    }`}
+                                  >
+                                    {canViewAll ? 'Set Own Only' : 'Allow View All'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={rowBusy}
+                                    onClick={() => void handleSendStaffPasswordReset(u)}
+                                    title={`Send password reset link to ${u.email}`}
+                                    className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+                                  >
+                                    <KeyRound className="h-3 w-3" aria-hidden="true" />
+                                    Reset Email
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={rowBusy}
+                                    onClick={() => void handleToggleStaffActive(u)}
+                                    className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold disabled:opacity-60 ${
+                                      u.active
+                                        ? 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300'
+                                        : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300'
+                                    }`}
+                                  >
+                                    {u.active ? 'Deactivate' : 'Activate'}
+                                  </button>
+                                </div>
+                              )}
+                            </li>
+                          );
+                        })}
                       </ul>
                     )}
                   </div>

@@ -45,17 +45,44 @@ export function normalizeMaxStaffDiscount(value: number | undefined | null): num
 
 /**
  * Resolves the authoritative access mode.
- * When signed in with a Firebase Staff account (`role === 'staff'`), the user is
- * strictly locked to 'staff' mode and cannot elevate via local PIN toggle.
+ * Returns 'owner' ONLY when signed in with an active Firebase Admin profile.
+ * Unauthenticated, inactive, or Staff users are strictly locked to 'staff' mode.
  */
 export function resolveEffectiveAccessMode(
-  localMode: AppAccessMode,
+  _localMode: AppAccessMode,
   cloudProfile: UserProfile | null | undefined,
 ): AppAccessMode {
-  if (cloudProfile && cloudProfile.role === 'staff') {
-    return 'staff';
+  return cloudProfile && cloudProfile.active && cloudProfile.role === 'admin'
+    ? 'owner'
+    : 'staff';
+}
+
+export function canUserReadRecord(
+  record: { createdBy?: string },
+  profile: UserProfile | null,
+  options?: { alwaysAdminOnlyAll?: boolean },
+): boolean {
+  if (!profile || !profile.active) return false;
+  if (profile.role === 'admin') return true;
+  if (!options?.alwaysAdminOnlyAll && profile.canViewAllRecords === true) return true;
+  return Boolean(record.createdBy && record.createdBy === profile.uid);
+}
+
+export function extractDistinctCreators<
+  T extends { createdBy?: string; createdByName?: string },
+>(items: T[]): Array<{ uid: string; name: string }> {
+  const byUid = new Map<string, string>();
+  for (const item of items) {
+    const uid = (item.createdBy ?? '').trim();
+    if (!uid) continue;
+    const name = (item.createdByName ?? '').trim() || uid;
+    if (!byUid.has(uid) || byUid.get(uid) === uid) {
+      byUid.set(uid, name);
+    }
   }
-  return localMode;
+  return Array.from(byUid.entries())
+    .map(([uid, name]) => ({ uid, name }))
+    .sort((a, b) => a.name.localeCompare(b.name));
 }
 
 export function getRolePermissions(

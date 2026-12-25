@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, PackagePlus, Plus, ScanLine, Trash2 } from 'lucide-react';
 import type { AppAccessMode, Party, Product, Purchase } from '../types/models';
 import type { CreatePurchaseInput, LineItemDraft } from '../store/stateActions';
-import { getRolePermissions } from '../utils/accessControl';
+import { extractDistinctCreators, getRolePermissions } from '../utils/accessControl';
 import {
   calculateDiscountAmount,
   calculateDocumentTotals,
@@ -33,11 +33,15 @@ interface PurchasesViewProps {
   onDeletePurchase: (purchase: Purchase) => void;
 }
 
-function createPurchaseRow(product?: Product | null): LineItemDraft & { id: string } {
+function createPurchaseRow(
+  product?: Product | null,
+  includeCost = true,
+): LineItemDraft & { id: string } {
   const quantity = product ? getRecommendedRestockQty(product) : 1;
-  const pricing = product
-    ? resolvePurchaseLineDefaults(product, quantity)
-    : { rate: 0, discountPercent: 0, discount: 0 };
+  const pricing =
+    product && includeCost
+      ? resolvePurchaseLineDefaults(product, quantity)
+      : { rate: 0, discountPercent: 0, discount: 0 };
   return {
     id: createId('prow'),
     productId: product?.id ?? '',
@@ -45,17 +49,20 @@ function createPurchaseRow(product?: Product | null): LineItemDraft & { id: stri
     urduName: product?.urduName ?? '',
     unit: product?.unit ?? 'Pcs',
     quantity,
-    rate: pricing.rate,
+    rate: includeCost ? pricing.rate : 0,
     taxPercent: 0,
-    discountPercent: pricing.discountPercent,
-    discount: pricing.discount,
+    discountPercent: includeCost ? pricing.discountPercent : 0,
+    discount: includeCost ? pricing.discount : 0,
     kgPerPcs: sanitizeKgPerPcs(product?.kgPerPcs),
   };
 }
 
-function buildInitialRows(prefillProducts: Product[]): (LineItemDraft & { id: string })[] {
-  if (prefillProducts.length === 0) return [createPurchaseRow()];
-  return prefillProducts.map((product) => createPurchaseRow(product));
+function buildInitialRows(
+  prefillProducts: Product[],
+  includeCost = true,
+): (LineItemDraft & { id: string })[] {
+  if (prefillProducts.length === 0) return [createPurchaseRow(null, includeCost)];
+  return prefillProducts.map((product) => createPurchaseRow(product, includeCost));
 }
 
 export function PurchasesView({
@@ -84,10 +91,11 @@ export function PurchasesView({
   const [supplierRefNo, setSupplierRefNo] = useState('');
   const [date, setDate] = useState(getTodayIso());
   const [rows, setRows] = useState<(LineItemDraft & { id: string })[]>(() =>
-    buildInitialRows(prefillProducts),
+    buildInitialRows(prefillProducts, perms.canViewCostPrice),
   );
   const [notes, setNotes] = useState('');
   const [error, setError] = useState('');
+  const [staffFilter, setStaffFilter] = useState('all');
 
   const qtyRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const latestNextBillNoRef = useRef(nextBillNo);
@@ -106,10 +114,16 @@ export function PurchasesView({
     setSupplierId(resolvedSupplierId);
     setSupplierRefNo('');
     setDate(getTodayIso());
-    setRows(buildInitialRows(prefillProducts));
+    setRows(buildInitialRows(prefillProducts, perms.canViewCostPrice));
     setNotes('');
     setError('');
-  }, [showForm, formSessionKey, initialSupplierId, prefillProducts]);
+  }, [showForm, formSessionKey, initialSupplierId, prefillProducts, perms.canViewCostPrice]);
+
+  const creatorOptions = useMemo(() => extractDistinctCreators(purchases), [purchases]);
+  const filteredPurchases = useMemo(() => {
+    if (accessMode !== 'owner' || staffFilter === 'all') return purchases;
+    return purchases.filter((p) => p.createdBy === staffFilter);
+  }, [purchases, accessMode, staffFilter]);
 
   const totals = useMemo(() => calculateDocumentTotals(rows), [rows]);
 
@@ -154,7 +168,11 @@ export function PurchasesView({
       supplierId,
       supplierRefNo,
       date,
-      items: enteredRows,
+      items: enteredRows.map((r) =>
+        perms.canViewCostPrice
+          ? r
+          : { ...r, rate: 0, discountPercent: 0, discount: 0 },
+      ),
       notes,
     });
   };
@@ -297,9 +315,13 @@ export function PurchasesView({
                   <th className="w-12 px-3 py-3 font-medium">Sr.</th>
                   <th className="px-3 py-3 font-medium">Product Name</th>
                   <th className="w-28 px-3 py-3 text-right font-medium">Qty Received</th>
-                  <th className="w-32 px-3 py-3 text-right font-medium">Purchase Rate</th>
-                  <th className="w-24 px-3 py-3 text-right font-medium">Dis %</th>
-                  <th className="w-32 px-3 py-3 text-right font-medium">Amount</th>
+                  {perms.canViewCostPrice && (
+                    <>
+                      <th className="w-32 px-3 py-3 text-right font-medium">Purchase Rate</th>
+                      <th className="w-24 px-3 py-3 text-right font-medium">Dis %</th>
+                      <th className="w-32 px-3 py-3 text-right font-medium">Amount</th>
+                    </>
+                  )}
                   <th className="w-12 px-2 py-3 text-center font-medium">
                     <span className="sr-only">Remove row</span>
                   </th>
@@ -323,7 +345,9 @@ export function PurchasesView({
                             setRows((prev) =>
                               prev.map((r) => {
                                 if (r.id !== row.id) return r;
-                                const resolved = resolvePurchaseLineDefaults(product, r.quantity);
+                                const resolved = perms.canViewCostPrice
+                                  ? resolvePurchaseLineDefaults(product, r.quantity)
+                                  : { rate: 0, discountPercent: 0, discount: 0 };
                                 return {
                                   ...r,
                                   productId: product.id,
@@ -374,46 +398,50 @@ export function PurchasesView({
                           {row.unit || 'Pcs'}
                         </div>
                       </td>
-                      <td className="px-3 py-2.5">
-                        <input
-                          type="number"
-                          min="0"
-                          step="any"
-                          aria-label={`Purchase rate for row ${idx + 1}`}
-                          value={row.rate}
-                          onChange={(e) => updateRow(row.id, { rate: Number(e.target.value) || 0 })}
-                          className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-2 text-right font-mono text-sm text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700/15 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-500 dark:focus:ring-blue-500/20"
-                        />
-                      </td>
-                      <td className="px-3 py-2.5">
-                        <input
-                          type="number"
-                          min="0"
-                          max="100"
-                          step="any"
-                          aria-label={`Purchase discount percent for row ${idx + 1}`}
-                          value={row.discountPercent ?? 0}
-                          onChange={(e) =>
-                            updateRow(row.id, { discountPercent: Number(e.target.value) || 0 })
-                          }
-                          className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-2 text-right font-mono text-sm text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700/15 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-500 dark:focus:ring-blue-500/20"
-                        />
-                        {calc.discount > 0 && (
-                          <div className="mt-1 text-right font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
-                            -{formatCurrency(calc.discount, false)}
-                          </div>
-                        )}
-                      </td>
-                      <td className="px-3 py-3 text-right font-mono text-sm font-medium text-slate-900 tabular-nums dark:text-slate-100">
-                        {formatCurrency(calc.amount, false)}
-                      </td>
+                      {perms.canViewCostPrice && (
+                        <>
+                          <td className="px-3 py-2.5">
+                            <input
+                              type="number"
+                              min="0"
+                              step="any"
+                              aria-label={`Purchase rate for row ${idx + 1}`}
+                              value={row.rate}
+                              onChange={(e) => updateRow(row.id, { rate: Number(e.target.value) || 0 })}
+                              className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-2 text-right font-mono text-sm text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700/15 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-500 dark:focus:ring-blue-500/20"
+                            />
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <input
+                              type="number"
+                              min="0"
+                              max="100"
+                              step="any"
+                              aria-label={`Purchase discount percent for row ${idx + 1}`}
+                              value={row.discountPercent ?? 0}
+                              onChange={(e) =>
+                                updateRow(row.id, { discountPercent: Number(e.target.value) || 0 })
+                              }
+                              className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-2 text-right font-mono text-sm text-slate-900 tabular-nums focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700/15 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-500 dark:focus:ring-blue-500/20"
+                            />
+                            {calc.discount > 0 && (
+                              <div className="mt-1 text-right font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
+                                -{formatCurrency(calc.discount, false)}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-3 py-3 text-right font-mono text-sm font-medium text-slate-900 tabular-nums dark:text-slate-100">
+                            {formatCurrency(calc.amount, false)}
+                          </td>
+                        </>
+                      )}
                       <td className="px-2 py-2.5 text-center">
                         <button
                           type="button"
                           onClick={() =>
                             setRows((prev) =>
                               prev.length <= 1
-                                ? [createPurchaseRow()]
+                                ? [createPurchaseRow(null, perms.canViewCostPrice)]
                                 : prev.filter((r) => r.id !== row.id),
                             )
                           }
@@ -432,26 +460,30 @@ export function PurchasesView({
           <div className="flex flex-wrap items-center justify-between gap-4 border-t border-slate-200 px-4 py-3 dark:border-slate-800">
             <button
               type="button"
-              onClick={() => setRows((prev) => [...prev, createPurchaseRow()])}
+              onClick={() =>
+                setRows((prev) => [...prev, createPurchaseRow(null, perms.canViewCostPrice)])
+              }
               className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
             >
               <Plus className="h-3.5 w-3.5" aria-hidden="true" />
               Add Line Item
             </button>
-            <div className="text-right">
-              {totals.totalDiscount > 0 && (
-                <div className="mb-0.5 text-xs text-slate-500 dark:text-slate-400">
-                  Sub Total {formatCurrency(totals.subTotal)} · Discount{' '}
-                  <span className="font-mono text-emerald-700 dark:text-emerald-400">
-                    -{formatCurrency(totals.totalDiscount)}
-                  </span>
+            {perms.canViewCostPrice && (
+              <div className="text-right">
+                {totals.totalDiscount > 0 && (
+                  <div className="mb-0.5 text-xs text-slate-500 dark:text-slate-400">
+                    Sub Total {formatCurrency(totals.subTotal)} · Discount{' '}
+                    <span className="font-mono text-emerald-700 dark:text-emerald-400">
+                      -{formatCurrency(totals.totalDiscount)}
+                    </span>
+                  </div>
+                )}
+                <div className="text-base font-bold text-slate-900 dark:text-slate-100">
+                  Total Bill:{' '}
+                  <span className="font-mono tabular-nums">{formatCurrency(totals.total)}</span>
                 </div>
-              )}
-              <div className="text-base font-bold text-slate-900 dark:text-slate-100">
-                Total Bill:{' '}
-                <span className="font-mono tabular-nums">{formatCurrency(totals.total)}</span>
               </div>
-            </div>
+            )}
           </div>
         </section>
 
@@ -475,7 +507,7 @@ export function PurchasesView({
     );
   }
 
-  const totalPurchased = purchases.reduce((sum, p) => sum + p.total, 0);
+  const totalPurchased = filteredPurchases.reduce((sum, p) => sum + p.total, 0);
 
   return (
     <div className="space-y-6">
@@ -485,13 +517,33 @@ export function PurchasesView({
             Purchases (Stock In)
           </h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            {purchases.length} {purchases.length === 1 ? 'bill' : 'bills'} recorded · Total{' '}
-            <span className="font-mono font-medium text-slate-900 tabular-nums dark:text-slate-100">
-              {formatCurrency(totalPurchased)}
-            </span>
+            {filteredPurchases.length} {filteredPurchases.length === 1 ? 'bill' : 'bills'} recorded
+            {perms.canViewCostPrice && (
+              <>
+                {' · '}Total{' '}
+                <span className="font-mono font-medium text-slate-900 tabular-nums dark:text-slate-100">
+                  {formatCurrency(totalPurchased)}
+                </span>
+              </>
+            )}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {accessMode === 'owner' && creatorOptions.length > 0 && (
+            <select
+              aria-label="Filter purchases by staff user"
+              value={staffFilter}
+              onChange={(e) => setStaffFilter(e.target.value)}
+              className="rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs font-medium text-slate-800 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:focus:border-blue-500"
+            >
+              <option value="all">All Staff / Users</option>
+              {creatorOptions.map((c) => (
+                <option key={c.uid} value={c.uid}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          )}
           {onScanBillPhoto && (
             <button
               type="button"
@@ -515,7 +567,7 @@ export function PurchasesView({
       </div>
 
       <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-        {purchases.length === 0 ? (
+        {filteredPurchases.length === 0 ? (
           <div className="px-6 py-14 text-center text-sm text-slate-600 dark:text-slate-400">
             No purchase bills recorded yet.
           </div>
@@ -528,12 +580,14 @@ export function PurchasesView({
                 <th className="px-4 py-3 font-medium">Supplier Ref</th>
                 <th className="px-4 py-3 font-medium">Date</th>
                 <th className="px-4 py-3 text-right font-medium">Items</th>
-                <th className="px-4 py-3 text-right font-medium">Total</th>
+                {perms.canViewCostPrice && (
+                  <th className="px-4 py-3 text-right font-medium">Total</th>
+                )}
                 <th className="px-4 py-3 text-right font-medium">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {purchases.map((pur) => (
+              {filteredPurchases.map((pur) => (
                 <tr
                   key={pur.id}
                   className="transition-colors hover:bg-slate-50/70 dark:hover:bg-slate-800/50"
@@ -542,7 +596,12 @@ export function PurchasesView({
                     {pur.billNo}
                   </td>
                   <td className="px-4 py-3 font-medium text-slate-900 dark:text-slate-100">
-                    {pur.supplierName}
+                    <div>{pur.supplierName}</div>
+                    {pur.createdByName && (
+                      <div className="mt-0.5 text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                        by {pur.createdByName}
+                      </div>
+                    )}
                   </td>
                   <td className="px-4 py-3 font-mono text-xs text-slate-500 dark:text-slate-400">
                     {pur.supplierRefNo || '—'}
@@ -553,9 +612,11 @@ export function PurchasesView({
                   <td className="px-4 py-3 text-right font-mono text-xs text-slate-600 tabular-nums dark:text-slate-400">
                     {pur.items.length}
                   </td>
-                  <td className="px-4 py-3 text-right font-mono font-medium text-slate-900 tabular-nums whitespace-nowrap dark:text-slate-100">
-                    {formatCurrency(pur.total)}
-                  </td>
+                  {perms.canViewCostPrice && (
+                    <td className="px-4 py-3 text-right font-mono font-medium text-slate-900 tabular-nums whitespace-nowrap dark:text-slate-100">
+                      {formatCurrency(pur.total)}
+                    </td>
+                  )}
                   <td className="px-4 py-3 text-right">
                     {perms.canDeleteRecords && (
                       <button

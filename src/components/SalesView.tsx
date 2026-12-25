@@ -21,7 +21,7 @@ import type {
   SalesReturn,
 } from '../types/models';
 import type { CreateInvoiceInput } from '../store/stateActions';
-import { getRolePermissions } from '../utils/accessControl';
+import { extractDistinctCreators, getRolePermissions } from '../utils/accessControl';
 import { formatCurrency, formatDisplayDate, getNextNumber } from '../utils/calculations';
 import {
   getSelectedInvoices,
@@ -82,36 +82,50 @@ export function SalesView({
 }: SalesViewProps) {
   const perms = getRolePermissions(accessMode);
   const [search, setSearch] = useState('');
+  const [staffFilter, setStaffFilter] = useState('all');
   const [listTab, setListTab] = useState<'invoices' | 'returns'>('invoices');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [bulkPdfBusy, setBulkPdfBusy] = useState(false);
   const [sendingRowId, setSendingRowId] = useState<string | null>(null);
 
+  const creatorOptions = useMemo(
+    () => extractDistinctCreators([...invoices, ...salesReturns]),
+    [invoices, salesReturns],
+  );
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return invoices;
-    return invoices.filter(
-      (inv) =>
+    return invoices.filter((inv) => {
+      if (accessMode === 'owner' && staffFilter !== 'all' && inv.createdBy !== staffFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
         inv.invoiceNo.toLowerCase().includes(q) ||
         inv.customerName.toLowerCase().includes(q) ||
         inv.items.some(
           (i) =>
             i.productName.toLowerCase().includes(q) || i.urduName.toLowerCase().includes(q),
-        ),
-    );
-  }, [invoices, search]);
+        )
+      );
+    });
+  }, [invoices, search, accessMode, staffFilter]);
 
   const filteredReturns = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return salesReturns;
-    return salesReturns.filter(
-      (sr) =>
+    return salesReturns.filter((sr) => {
+      if (accessMode === 'owner' && staffFilter !== 'all' && sr.createdBy !== staffFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
         sr.returnNo.toLowerCase().includes(q) ||
         sr.invoiceNo.toLowerCase().includes(q) ||
         sr.customerName.toLowerCase().includes(q) ||
-        sr.reason.toLowerCase().includes(q),
-    );
-  }, [salesReturns, search]);
+        sr.reason.toLowerCase().includes(q)
+      );
+    });
+  }, [salesReturns, search, accessMode, staffFilter]);
 
   const selectedInvoice = invoices.find((inv) => inv.id === selectedInvoiceId) ?? null;
 
@@ -292,22 +306,39 @@ export function SalesView({
         </div>
       </div>
 
-      {/* Search & Invoices/Returns Switcher */}
+      {/* Search, Staff Filter & Invoices/Returns Switcher */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="relative w-full sm:max-w-sm">
-          <Search
-            className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400 dark:text-slate-500"
-            aria-hidden="true"
-          />
-          <input
-            type="search"
-            data-global-search="true"
-            aria-label="Search invoices and returns"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search invoice no., customer, or item..."
-            className="w-full rounded-md border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700/15 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-blue-500 dark:focus:ring-blue-500/20"
-          />
+        <div className="flex flex-1 flex-wrap items-center gap-2">
+          <div className="relative w-full sm:max-w-sm">
+            <Search
+              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400 dark:text-slate-500"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              data-global-search="true"
+              aria-label="Search invoices and returns"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search invoice no., customer, or item..."
+              className="w-full rounded-md border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700/15 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-blue-500 dark:focus:ring-blue-500/20"
+            />
+          </div>
+          {accessMode === 'owner' && creatorOptions.length > 0 && (
+            <select
+              aria-label="Filter sales by staff user"
+              value={staffFilter}
+              onChange={(e) => setStaffFilter(e.target.value)}
+              className="rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs font-medium text-slate-800 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:focus:border-blue-500"
+            >
+              <option value="all">All Staff / Users</option>
+              {creatorOptions.map((c) => (
+                <option key={c.uid} value={c.uid}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
 
         <div
@@ -455,7 +486,12 @@ export function SalesView({
                           </button>
                         </td>
                         <td className="px-4 py-3 font-medium text-slate-900 dark:text-slate-100">
-                          {inv.customerName}
+                          <div>{inv.customerName}</div>
+                          {inv.createdByName && (
+                            <div className="mt-0.5 text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                              by {inv.createdByName}
+                            </div>
+                          )}
                         </td>
                         <td className="px-4 py-3 text-xs text-slate-600 whitespace-nowrap dark:text-slate-400">
                           {formatDisplayDate(inv.date)}
@@ -570,7 +606,12 @@ export function SalesView({
                       Inv #{sr.invoiceNo}
                     </td>
                     <td className="px-4 py-3 font-medium text-slate-900 dark:text-slate-100">
-                      {sr.customerName}
+                      <div>{sr.customerName}</div>
+                      {sr.createdByName && (
+                        <div className="mt-0.5 text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                          by {sr.createdByName}
+                        </div>
+                      )}
                     </td>
                     <td className="px-4 py-3 text-xs text-slate-600 whitespace-nowrap dark:text-slate-400">
                       {formatDisplayDate(sr.date)}
