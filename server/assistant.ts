@@ -197,7 +197,7 @@ export function formatAssistantApiError(
   let message = rawMessage || fallbackMessage;
 
   if (status === 401 || status === 403 || message.toLowerCase().includes('api key')) {
-    message = 'Gemini API authentication failed. Please verify GEMINI_API_KEY in Netlify settings.';
+    message = 'Gemini API authentication failed. Please verify GEMINI_API_KEY in your hosting settings.';
   } else if (status === 429) {
     message = 'Gemini AI is currently busy (rate limit reached). Please wait a moment and try again.';
   } else if (status >= 500 && status !== 503) {
