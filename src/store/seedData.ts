@@ -5,7 +5,13 @@ import { numberToWords } from '../utils/numberToWords';
 export const STATE_VERSION = 4;
 export const DEFAULT_LOGO_PATH = '/assets/aistudio/136234_9856b58e.jpg';
 export const LEGACY_DEFAULT_LETTERHEAD_PATH = '/assets/hm-traders-letterhead.png';
-export const DEFAULT_LETTERHEAD_PATH = '/assets/aistudio/inovice_9d574052.jpeg';
+export const LEGACY_AISTUDIO_LETTERHEAD_PATH = '/assets/aistudio/inovice_9d574052.jpeg';
+export const DEFAULT_LETTERHEAD_PATH = '/hm-traders-header.jpg';
+
+export function isLegacyLetterheadPath(url: string | null | undefined): boolean {
+  if (!url) return true;
+  return url === LEGACY_DEFAULT_LETTERHEAD_PATH || url === LEGACY_AISTUDIO_LETTERHEAD_PATH;
+}
 
 function makeLine(
   id: string,

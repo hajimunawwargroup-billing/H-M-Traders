@@ -5,7 +5,7 @@ import {
   createCleanInitialState,
   DEFAULT_LETTERHEAD_PATH,
   DEFAULT_LOGO_PATH,
-  LEGACY_DEFAULT_LETTERHEAD_PATH,
+  isLegacyLetterheadPath,
   STATE_VERSION,
 } from './seedData';
 
@@ -102,11 +102,9 @@ function normalizeState(candidate: unknown): AppState | null {
       preparedByLabel: obj.company.preparedByLabel ?? 'Prepared By',
       approvedByLabel: obj.company.approvedByLabel ?? 'Approved By',
       logoDataUrl: obj.company.logoDataUrl || DEFAULT_LOGO_PATH,
-      letterheadDataUrl:
-        !obj.company.letterheadDataUrl ||
-        obj.company.letterheadDataUrl === LEGACY_DEFAULT_LETTERHEAD_PATH
-          ? DEFAULT_LETTERHEAD_PATH
-          : obj.company.letterheadDataUrl,
+      letterheadDataUrl: isLegacyLetterheadPath(obj.company.letterheadDataUrl)
+        ? DEFAULT_LETTERHEAD_PATH
+        : obj.company.letterheadDataUrl!,
     },
     products,
     parties: obj.parties.map((p) =>

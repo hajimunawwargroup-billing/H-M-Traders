@@ -3,7 +3,7 @@ import type { CashBookEntry } from './reports';
 import {
   DEFAULT_LETTERHEAD_PATH,
   DEFAULT_LOGO_PATH,
-  LEGACY_DEFAULT_LETTERHEAD_PATH,
+  isLegacyLetterheadPath,
   STATE_VERSION,
 } from '../store/seedData';
 import { roundMoney } from './calculations';
@@ -291,11 +291,9 @@ export function parseAndValidateBackup(rawJson: string): BackupValidationResult 
       preparedByLabel: candidate.company.preparedByLabel ?? 'Prepared By',
       approvedByLabel: candidate.company.approvedByLabel ?? 'Approved By',
       logoDataUrl: candidate.company.logoDataUrl || DEFAULT_LOGO_PATH,
-      letterheadDataUrl:
-        !candidate.company.letterheadDataUrl ||
-        candidate.company.letterheadDataUrl === LEGACY_DEFAULT_LETTERHEAD_PATH
-          ? DEFAULT_LETTERHEAD_PATH
-          : candidate.company.letterheadDataUrl,
+      letterheadDataUrl: isLegacyLetterheadPath(candidate.company.letterheadDataUrl)
+        ? DEFAULT_LETTERHEAD_PATH
+        : candidate.company.letterheadDataUrl!,
     },
     products: normalizedProducts,
     parties: candidate.parties.map((p) => ({ ...p, email: p.email ?? '' })),

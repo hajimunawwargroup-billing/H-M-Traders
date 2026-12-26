@@ -15,7 +15,11 @@ import {
   Truck,
 } from 'lucide-react';
 import type { AppAccessMode, CompanyProfile, Invoice, Product } from '../types/models';
-import { DEFAULT_LOGO_PATH } from '../store/seedData';
+import {
+  DEFAULT_LETTERHEAD_PATH,
+  DEFAULT_LOGO_PATH,
+  isLegacyLetterheadPath,
+} from '../store/seedData';
 import { getRolePermissions } from '../utils/accessControl';
 import { formatFixedAmount, formatInvoiceDate, roundMoney } from '../utils/calculations';
 import {
@@ -157,7 +161,10 @@ export function InvoicePrintView({
     window.print();
   };
 
-  const showLetterhead = Boolean(company.letterheadDataUrl) && !letterheadError;
+  const resolvedLetterheadUrl = isLegacyLetterheadPath(company.letterheadDataUrl)
+    ? DEFAULT_LETTERHEAD_PATH
+    : company.letterheadDataUrl!;
+  const showLetterhead = Boolean(resolvedLetterheadUrl) && !letterheadError;
   const totalQuantity = roundMoney(invoice.items.reduce((sum, item) => sum + item.quantity, 0));
   const shipmentWeight = calculateShipmentWeight(invoice.items, products);
 
@@ -350,22 +357,20 @@ export function InvoicePrintView({
             ? `Delivery Challan DC-${invoice.invoiceNo}`
             : `Invoice ${invoice.invoiceNo}`
         }
-        className="print-sheet mx-auto flex min-h-[1080px] max-w-[820px] flex-col rounded-sm border border-slate-300 bg-white px-8 py-6 text-black shadow-xs sm:px-10 sm:py-7 dark:border-slate-700"
+        className="print-sheet invoice-a4-sheet mx-auto flex max-w-[794px] flex-col rounded-sm border border-slate-300 bg-white px-[10mm] pt-[8mm] pb-[10mm] text-[#111827] shadow-xs dark:border-slate-700"
       >
-        {/* Top Official Full-Width Letterhead Banner */}
+        {/* Top Official Full-Width 4:1 Compact Header Banner */}
         <header className="w-full">
           {showLetterhead ? (
-            <div className="w-full overflow-hidden">
-              <img
-                src={company.letterheadDataUrl!}
-                alt={`${company.name} — ${company.tagline}`}
-                referrerPolicy="no-referrer"
-                onError={() => setLetterheadError(true)}
-                className="block h-auto w-full object-contain"
-              />
-            </div>
+            <img
+              src={resolvedLetterheadUrl}
+              alt={`${company.name} — ${company.tagline}`}
+              referrerPolicy="no-referrer"
+              onError={() => setLetterheadError(true)}
+              className="invoice-a4-banner"
+            />
           ) : (
-            <div className="border-b-[3px] border-black pb-3">
+            <div className="mb-2 border-b-[2px] border-[#1f2937] pb-2">
               <div className="flex items-center justify-between gap-4">
                 <div className="flex items-center gap-3">
                   <BrandLogo logoDataUrl={company.logoDataUrl || DEFAULT_LOGO_PATH} size="lg" />
@@ -375,74 +380,65 @@ export function InvoicePrintView({
                     {company.email && <div className="text-xs text-black">{company.email}</div>}
                   </div>
                 </div>
-                <h1 className="font-display text-4xl font-extrabold tracking-tight text-[#6D1B18]">
+                <h1 className="font-display text-3xl font-extrabold tracking-tight text-[#6D1B18]">
                   {company.name}
                 </h1>
               </div>
-              <p className="mt-2 text-center text-base font-bold text-black">{company.tagline}</p>
+              <p className="mt-1 text-center text-sm font-bold text-black">{company.tagline}</p>
             </div>
           )}
         </header>
 
         {docMode === 'invoice' ? (
           <>
-            {/* Invoice Title, Customer Name, and Right-Aligned Meta Fields */}
-            <section className="mt-7 flex flex-col gap-4 sm:flex-row sm:items-start">
-              <div className="sm:w-[64%]">
-                <h2 className="text-[22px] font-normal leading-tight text-black">Invoice</h2>
-                <p className="mt-1.5 text-[13px] font-bold text-black">{invoice.customerName}</p>
+            {/* Compact Two-Column Invoice Metadata Bar */}
+            <section className="mb-2 flex items-start justify-between gap-4">
+              <div className="min-w-0 flex-1">
+                <h2 className="text-[15.5pt] font-bold leading-tight text-[#111827]">Invoice</h2>
+                <p className="mt-0.5 text-[10.5pt] font-bold leading-snug text-[#111827]">
+                  {invoice.customerName}
+                </p>
               </div>
 
-              <div className="space-y-0.5 text-[13px] leading-[1.45] text-black sm:w-[36%] sm:pt-6">
-                <div>
-                  <span className="font-bold">Inv No.</span>{' '}
-                  <span className="tabular-nums">{invoice.invoiceNo}</span>
-                </div>
-                <div>
-                  <span className="font-bold">Date</span>{' '}
-                  <span className="tabular-nums">{formatInvoiceDate(invoice.date)}</span>
-                </div>
-                <div>
-                  <span className="font-bold">Term Days</span>{' '}
-                  <span className="tabular-nums">{invoice.termsDays}</span>
-                </div>
-                <div>
-                  <span className="font-bold">Due Date</span>{' '}
-                  <span className="tabular-nums">{formatInvoiceDate(invoice.dueDate)}</span>
-                </div>
-                <div>
-                  <span className="font-bold">Account No</span>{' '}
-                  <span className="tabular-nums">{invoice.customerAccountNo || '—'}</span>
-                </div>
+              <div className="grid shrink-0 grid-cols-[auto_auto] gap-x-3 gap-y-[2px] text-[10pt] leading-[1.2] text-[#111827]">
+                <span className="font-bold">Inv No.</span>
+                <span className="invoice-a4-num text-right">{invoice.invoiceNo}</span>
+
+                <span className="font-bold">Date</span>
+                <span className="invoice-a4-num text-right">{formatInvoiceDate(invoice.date)}</span>
+
+                <span className="font-bold">Term Days</span>
+                <span className="invoice-a4-num text-right">{invoice.termsDays}</span>
+
+                <span className="font-bold">Due Date</span>
+                <span className="invoice-a4-num text-right">{formatInvoiceDate(invoice.dueDate)}</span>
+
+                <span className="font-bold">Account No</span>
+                <span className="invoice-a4-num text-right">{invoice.customerAccountNo || '—'}</span>
               </div>
             </section>
 
-            {/* Exact Grid-Bordered Line Items Table */}
-            <section className="mt-4 overflow-x-auto">
-              <table className="w-full min-w-[580px] border-collapse border border-black text-[13px] text-black">
+            {/* Compact 7-Column A4 Items Table (fits 25+ rows on single A4 page, repeats thead on page 2+) */}
+            <section className="w-full overflow-x-auto print:overflow-visible">
+              <table className="invoice-a4-table">
+                <colgroup>
+                  <col style={{ width: '8%' }} />
+                  <col style={{ width: '35%' }} />
+                  <col style={{ width: '11.5%' }} />
+                  <col style={{ width: '10%' }} />
+                  <col style={{ width: '8.5%' }} />
+                  <col style={{ width: '13%' }} />
+                  <col style={{ width: '14%' }} />
+                </colgroup>
                 <thead>
-                  <tr className="bg-white text-black">
-                    <th className="w-[7.5%] border border-black px-2 py-1.5 text-left font-bold whitespace-nowrap">
-                      SrNo
-                    </th>
-                    <th className="w-[36.5%] border border-black px-2 py-1.5 text-left font-bold">
-                      Product Name
-                    </th>
-                    <th className="w-[12%] border border-black px-2 py-1.5 text-right font-bold whitespace-nowrap">
-                      Quantity
-                    </th>
-                    <th className="w-[10%] border border-black px-2 py-1.5 text-right font-bold whitespace-nowrap">
-                      Rate
-                    </th>
-                    <th className="w-[9%] border border-black px-2 py-1.5 text-right font-bold whitespace-nowrap">
-                      Dis %
-                    </th>
-                    <th className="w-[11.5%] border border-black px-2 py-1.5 text-right font-bold whitespace-nowrap">
-                      Discount
-                    </th>
-                    <th className="w-[13.5%] border border-black px-2 py-1.5 text-right font-bold whitespace-nowrap">
-                      Amount
-                    </th>
+                  <tr>
+                    <th className="text-center">SrNo</th>
+                    <th className="text-left">Product Name</th>
+                    <th className="text-right">Quantity</th>
+                    <th className="text-right">Rate</th>
+                    <th className="text-right">Dis %</th>
+                    <th className="text-right">Discount</th>
+                    <th className="text-right">Amount</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -451,38 +447,34 @@ export function InvoicePrintView({
                       Boolean(item.urduName) && !item.productName.includes(item.urduName);
                     return (
                       <tr key={item.id}>
-                        <td className="border border-black px-2 py-1.5 text-left tabular-nums">
-                          {idx + 1}
-                        </td>
-                        <td className="border border-black px-2 py-1.5 text-left">
+                        <td className="invoice-a4-num text-center">{idx + 1}</td>
+                        <td className="text-left break-words">
                           <span>{item.productName}</span>
                           {showUrduInline && (
                             <>
                               {' '}
-                              <span dir="rtl" lang="ur" className="inline-block leading-tight">
+                              <span dir="rtl" lang="ur" className="invoice-urdu-inline">
                                 {item.urduName}
                               </span>
                             </>
                           )}
                         </td>
-                        <td className="border border-black px-2 py-1.5 text-right tabular-nums whitespace-nowrap">
+                        <td className="invoice-a4-num text-right">
                           {item.quantity}
                           {item.unit ? (
-                            <span className="ml-1 text-[11px] font-normal text-slate-700">
+                            <span className="ml-1 text-[8.5pt] font-normal text-slate-700">
                               {item.unit}
                             </span>
                           ) : null}
                         </td>
-                        <td className="border border-black px-2 py-1.5 text-right tabular-nums">
-                          {item.rate}
-                        </td>
-                        <td className="border border-black px-2 py-1.5 text-right tabular-nums">
+                        <td className="invoice-a4-num text-right">{item.rate}</td>
+                        <td className="invoice-a4-num text-right">
                           {item.discountPercent > 0 ? `${item.discountPercent}%` : ''}
                         </td>
-                        <td className="border border-black px-2 py-1.5 text-right tabular-nums">
+                        <td className="invoice-a4-num text-right">
                           {formatFixedAmount(item.discount)}
                         </td>
-                        <td className="border border-black px-2 py-1.5 text-right tabular-nums">
+                        <td className="invoice-a4-num text-right">
                           {formatFixedAmount(item.amount)}
                         </td>
                       </tr>
@@ -492,73 +484,73 @@ export function InvoicePrintView({
               </table>
             </section>
 
-            {/* Sub Total, Total & Total in Words */}
-            <section className="print-break-inside-avoid mt-5">
-              <div className="ml-auto w-full sm:w-[68%]">
-                <div className="grid grid-cols-[1fr_auto] items-baseline gap-6 pb-1.5 text-[13px] text-black">
-                  <span className="pr-6 text-right">Sub Total:</span>
-                  <span className="min-w-[115px] text-right tabular-nums">
+            {/* Compact Totals & Total in Words */}
+            <section className="print-break-inside-avoid mt-2.5">
+              <div className="ml-auto w-full sm:w-[58%]">
+                <div className="grid grid-cols-[1fr_auto] items-baseline gap-4 pb-0.5 text-[10pt] leading-[1.25] text-[#111827]">
+                  <span className="text-right font-medium">Sub Total:</span>
+                  <span className="invoice-a4-num min-w-[105px] text-right">
                     {formatFixedAmount(invoice.subTotal)}
                   </span>
                 </div>
 
                 {invoice.totalDiscount > 0 && (
-                  <div className="grid grid-cols-[1fr_auto] items-baseline gap-6 pb-1.5 text-[13px] text-black">
-                    <span className="pr-6 text-right">Discount:</span>
-                    <span className="min-w-[115px] text-right tabular-nums">
+                  <div className="grid grid-cols-[1fr_auto] items-baseline gap-4 pb-0.5 text-[10pt] leading-[1.25] text-[#111827]">
+                    <span className="text-right font-medium">Discount:</span>
+                    <span className="invoice-a4-num min-w-[105px] text-right">
                       -{formatFixedAmount(invoice.totalDiscount)}
                     </span>
                   </div>
                 )}
 
-                <div className="border-t border-slate-400" />
+                <div className="border-t border-[#1f2937]" />
 
-                <div className="grid grid-cols-[1fr_auto] items-baseline gap-6 py-1.5 text-[17px] font-bold text-black">
-                  <span className="pr-6 text-right">Total:</span>
-                  <span className="min-w-[115px] text-right tabular-nums whitespace-nowrap">
+                <div className="grid grid-cols-[1fr_auto] items-baseline gap-4 py-1 text-[11.5pt] font-bold leading-[1.25] text-[#111827]">
+                  <span className="text-right">Total:</span>
+                  <span className="invoice-a4-num min-w-[105px] text-right">
                     Rs. {formatFixedAmount(invoice.total)}
                   </span>
                 </div>
 
-                <div className="border-t border-slate-400" />
+                <div className="border-t border-[#1f2937]" />
               </div>
 
-              <p className="mt-2 text-[13px] leading-relaxed text-black">
-                <span className="mr-2 font-bold">Total in Words</span>
+              <p className="mt-1.5 text-[9.5pt] leading-[1.3] text-[#111827]">
+                <span className="mr-1.5 font-bold">Total in Words:</span>
                 <span>{invoice.totalInWords}</span>
               </p>
 
               {invoice.notes && (
-                <p className="mt-2 text-[12px] text-slate-700">
-                  <span className="mr-1.5 font-semibold text-black">Remarks:</span>
+                <p className="mt-1 text-[9pt] leading-[1.25] text-slate-700">
+                  <span className="mr-1 font-semibold text-[#111827]">Remarks:</span>
                   {invoice.notes}
                 </p>
               )}
             </section>
 
-            {/* Signature Lines */}
-            <section className="print-break-inside-avoid mt-16">
+            {/* Compact Two-Column Signature Row */}
+            <section className="print-break-inside-avoid mt-7">
               <div className="grid grid-cols-2 gap-10">
                 <div>
-                  <div className="min-h-[22px] pb-1 text-center text-[13px] font-bold uppercase tracking-wide text-black">
+                  <div className="min-h-[18px] pb-0.5 text-center text-[9.5pt] font-bold uppercase tracking-wide text-[#111827]">
                     {company.preparedByName}
                   </div>
-                  <div className="border-t border-black pt-1 text-center text-[13px] font-bold text-black">
+                  <div className="border-t border-[#1f2937] pt-0.5 text-center text-[9.5pt] font-bold text-[#111827]">
                     {company.preparedByLabel}
                   </div>
                 </div>
 
                 <div>
-                  <div className="min-h-[22px] pb-1 text-center text-[13px] font-bold uppercase tracking-wide text-black">
+                  <div className="min-h-[18px] pb-0.5 text-center text-[9.5pt] font-bold uppercase tracking-wide text-[#111827]">
                     {company.approvedByName}
                   </div>
-                  <div className="border-t border-black pt-1 text-center text-[13px] font-bold text-black">
+                  <div className="border-t border-[#1f2937] pt-0.5 text-center text-[9.5pt] font-bold text-[#111827]">
                     {company.approvedByLabel}
                   </div>
                 </div>
               </div>
 
-              <div className="mt-8 border-t border-black" />
+              <div className="mt-4 border-t border-[#1f2937]" />
             </section>
           </>
         ) : (
@@ -714,9 +706,9 @@ export function InvoicePrintView({
           </>
         )}
 
-        {/* Bottom-right Page 1 footer */}
-        <footer className="mt-auto pt-12 text-right text-[12px] text-black">
-          Page 1
+        {/* Compact bottom-right footer */}
+        <footer className="mt-auto pt-3 text-right text-[9pt] text-slate-600 print:hidden">
+          A4 Compact Layout
         </footer>
       </article>
 
