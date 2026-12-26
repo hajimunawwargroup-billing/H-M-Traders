@@ -1,6 +1,19 @@
+import type { UserRole } from '../types/models';
+
 const DEFAULT_ADMIN_EMAIL_WHITELIST: readonly string[] = [
   'hajimunawwargroup@gmail.com',
 ];
+
+export const SUB_ADMIN_EMAIL = 'mustafaischoolpakistan@gmail.com';
+
+export function isSubAdminEmail(email: string | null | undefined): boolean {
+  return typeof email === 'string' && email.trim().toLowerCase() === SUB_ADMIN_EMAIL;
+}
+
+export function resolveUserRole(role: unknown, email: string | null | undefined): UserRole {
+  if (isSubAdminEmail(email)) return 'admin';
+  return role === 'staff' ? 'staff' : 'admin';
+}
 
 function readRawAdminWhitelistEnv(): string {
   const env = (import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env;

@@ -64,7 +64,8 @@ service cloud.firestore {
         && ('email' in request.auth.token)
         && request.auth.token.email is string
         && request.auth.token.email.lower() in [
-          'hajimunawwargroup@gmail.com'
+          'hajimunawwargroup@gmail.com',
+          'mustafaischoolpakistan@gmail.com'
         ];
     }
 
@@ -90,6 +91,14 @@ service cloud.firestore {
           || (
             hasUserProfile(request.auth.uid)
             && userProfileDoc(request.auth.uid).role == 'admin'
+            && userProfileDoc(request.auth.uid).active == true
+            && userProfileDoc(request.auth.uid).workspaceId == workspaceId
+          )
+          || (
+            hasUserProfile(request.auth.uid)
+            && ('email' in request.auth.token)
+            && request.auth.token.email is string
+            && request.auth.token.email.lower() == 'mustafaischoolpakistan@gmail.com'
             && userProfileDoc(request.auth.uid).active == true
             && userProfileDoc(request.auth.uid).workspaceId == workspaceId
           )
@@ -479,11 +488,10 @@ service cloud.firestore {
         && isValidId(userId)
         && (
           request.auth.uid == userId
-          || existing().workspaceId == request.auth.uid
+          || isWorkspaceAdmin(existing().workspaceId)
         );
 
-      allow list: if isSignedIn()
-        && existing().workspaceId == request.auth.uid;
+      allow list: if isWorkspaceAdmin(existing().workspaceId);
 
       allow create: if isSignedIn()
         && isValidId(userId)
@@ -503,7 +511,6 @@ service cloud.firestore {
           // Workspace Admin creating a Staff profile bound to their workspace
           (
             isWorkspaceAdmin(incoming().workspaceId)
-            && incoming().workspaceId == request.auth.uid
             && incoming().role == 'staff'
             && incoming().active == true
           )
@@ -513,7 +520,6 @@ service cloud.firestore {
         && isValidId(userId)
         && isValidUserProfile(incoming(), userId)
         && isWorkspaceAdmin(existing().workspaceId)
-        && existing().workspaceId == request.auth.uid
         && existing().role == 'staff'
         && incoming().uid == existing().uid
         && incoming().email == existing().email

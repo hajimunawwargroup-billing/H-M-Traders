@@ -1039,7 +1039,12 @@ export function subscribeWorkspaceCloud(
     const filterByCreator = optionsForSub?.filterByCreator === true;
     const colPath = `${wsPath}/${sub}`;
     const q = filterByCreator
-      ? query(collection(db, 'workspaces', uid, sub), where('createdBy', '==', viewerUid), limit(maxDocs))
+      ? query(
+          collection(db, 'workspaces', uid, sub),
+          where('ownerId', '==', uid),
+          where('createdBy', '==', viewerUid),
+          limit(maxDocs),
+        )
       : query(collection(db, 'workspaces', uid, sub), where('ownerId', '==', uid), limit(maxDocs));
     unsubs.push(
       onSnapshot(

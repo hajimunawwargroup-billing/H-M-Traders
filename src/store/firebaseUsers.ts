@@ -36,7 +36,9 @@ import {
 import type { UserProfile } from '../types/models';
 import {
   hasExplicitAdminWhitelistEnv,
+  isSubAdminEmail,
   isWhitelistedAdminEmail,
+  resolveUserRole,
 } from '../utils/adminWhitelist';
 
 export function mapFirebaseAuthError(error: unknown): string {
@@ -84,7 +86,7 @@ function mapUserProfileDoc(uid: string, d: DocumentData): UserProfile {
     uid,
     name: String(d.name ?? 'User'),
     email: String(d.email ?? ''),
-    role: d.role === 'staff' ? 'staff' : 'admin',
+    role: resolveUserRole(d.role, d.email),
     workspaceId: String(d.workspaceId ?? uid),
     active: d.active !== false,
     canViewAllRecords: d.canViewAllRecords === true,
@@ -129,7 +131,11 @@ export async function ensureUserProfile(
           await signOut(auth).catch(() => undefined);
           throw new Error('Google Sign-In is restricted to Admin accounts. Staff must use Email/Password.');
         }
-        if (hasExplicitAdminWhitelistEnv() && !isWhitelistedAdminEmail(user.email)) {
+        if (
+          hasExplicitAdminWhitelistEnv() &&
+          !isWhitelistedAdminEmail(user.email) &&
+          !isSubAdminEmail(user.email)
+        ) {
           await signOut(auth).catch(() => undefined);
           throw new Error('Access denied: This Google email is not on the H.M Traders Admin whitelist.');
         }
@@ -146,7 +152,7 @@ export async function ensureUserProfile(
       throw new Error('No Staff profile found for this email. Accounts must be created by H.M Traders Admin.');
     }
 
-    if (!isWhitelistedAdminEmail(user.email)) {
+    if (!isWhitelistedAdminEmail(user.email) && !isSubAdminEmail(user.email)) {
       await signOut(auth).catch(() => undefined);
       throw new Error(
         'Access denied: Only whitelisted Admin email(s) can initialize an Admin account. Update VITE_ADMIN_EMAIL_WHITELIST and firestore.rules first.',

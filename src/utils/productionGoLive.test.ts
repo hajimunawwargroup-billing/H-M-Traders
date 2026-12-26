@@ -9,7 +9,11 @@ import {
   getRolePermissions,
   resolveEffectiveAccessMode,
 } from './accessControl';
-import { isWhitelistedAdminEmail } from './adminWhitelist';
+import {
+  isSubAdminEmail,
+  isWhitelistedAdminEmail,
+  resolveUserRole,
+} from './adminWhitelist';
 import { resolveGuardedRoute, type AppRoute } from './appRouter';
 import {
   formatLastSyncedLabel,
@@ -109,6 +113,18 @@ test('Go-Live QA 2: Admin email whitelist, Admin permissions, and extractDistinc
   assert.equal(isWhitelistedAdminEmail('unauthorized.user@gmail.com'), false);
   assert.equal(isWhitelistedAdminEmail(''), false);
   assert.equal(isWhitelistedAdminEmail(null), false);
+  assert.equal(isSubAdminEmail('mustafaischoolpakistan@gmail.com'), true);
+  assert.equal(isSubAdminEmail('  MustafaIschoolPakistan@GMAIL.COM  '), true);
+  assert.equal(isSubAdminEmail('other@hmtraders.pk'), false);
+  assert.equal(resolveUserRole('staff', 'mustafaischoolpakistan@gmail.com'), 'admin');
+  assert.equal(resolveUserRole('staff', 'staff@hmtraders.pk'), 'staff');
+  const subAdminProfile: UserProfile = {
+    ...STAFF_ISOLATED,
+    email: 'mustafaischoolpakistan@gmail.com',
+    role: resolveUserRole('staff', 'mustafaischoolpakistan@gmail.com'),
+  };
+  assert.equal(resolveEffectiveAccessMode('staff', subAdminProfile), 'owner');
+  assert.equal(canUserReadRecord({ createdBy: 'another_staff_uid' }, subAdminProfile), true);
 
   const adminPerms = getRolePermissions('owner');
   assert.equal(adminPerms.canOpenSettings, true);
