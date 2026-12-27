@@ -5,6 +5,7 @@ dev-dist/
 .firebase/
 firebase-debug*.log
 .netlify/
+.vercel/
 coverage/
 .DS_Store
 *.log

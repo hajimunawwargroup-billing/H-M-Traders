@@ -33,9 +33,21 @@ export const resolvedFirebaseConfig = {
     readEnv('VITE_FIREBASE_DATABASE_ID') || bundledFirebaseConfig.firestoreDatabaseId,
 };
 
+const resolvedLiveUrl =
+  readEnv('VITE_LIVE_APP_URL') ||
+  (typeof window !== 'undefined' && window.location?.origin
+    ? `${window.location.origin}/`
+    : 'https://hm-traders.vercel.app/');
+
+const resolvedHostingPlatform = resolvedLiveUrl.includes('vercel.app')
+  ? 'Vercel (Static SPA + PWA + Serverless AI)'
+  : resolvedLiveUrl.includes('netlify.app')
+    ? 'Netlify (Static SPA + PWA)'
+    : 'Cloud Static SPA + PWA';
+
 export const HOSTING_METADATA = {
-  liveUrl: readEnv('VITE_LIVE_APP_URL') || 'https://hm-traders.netlify.app/',
-  hostingPlatform: 'Netlify (Static SPA + PWA)',
+  liveUrl: resolvedLiveUrl,
+  hostingPlatform: resolvedHostingPlatform,
   firebaseProjectId: resolvedFirebaseConfig.projectId,
   firestoreDatabaseId: resolvedFirebaseConfig.firestoreDatabaseId || '(default)',
   supportAgency: 'ANG Software Agency',

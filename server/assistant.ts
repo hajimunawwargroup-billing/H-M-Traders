@@ -159,7 +159,7 @@ export async function generateAssistantReply(value: unknown): Promise<string> {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
     throw createAssistantError(
-      'Gemini AI is not configured on the server. Add GEMINI_API_KEY in the Netlify environment variables and retry.',
+      'Gemini AI is not configured on the server. Add GEMINI_API_KEY in your hosting environment variables and retry.',
       503,
     );
   }
