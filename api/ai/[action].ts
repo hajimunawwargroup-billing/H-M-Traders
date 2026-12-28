@@ -2,7 +2,7 @@ import {
   detectProductWithAi,
   formatAiApiError,
   scanBillWithAi,
-} from '../../server/aiHandlers';
+} from '../../server/aiHandlers.js';
 
 interface VercelRequest {
   method?: string;

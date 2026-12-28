@@ -1,7 +1,7 @@
 import {
   formatAssistantApiError,
   generateAssistantReply,
-} from '../../server/assistant';
+} from '../../server/assistant.js';
 
 interface VercelRequest {
   method?: string;
