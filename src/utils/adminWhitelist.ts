@@ -6,6 +6,8 @@ const DEFAULT_ADMIN_EMAIL_WHITELIST: readonly string[] = [
 
 export const SUB_ADMIN_EMAIL = 'mustafaischoolpakistan@gmail.com';
 
+export const DEFAULT_CEO_EMAIL = 'sathanasshahbaz@gmail.com';
+
 export const STAFF_DEPARTMENT_ROLES: readonly StaffDepartmentRole[] = [
   'market',
   'office',
@@ -13,8 +15,34 @@ export const STAFF_DEPARTMENT_ROLES: readonly StaffDepartmentRole[] = [
   'staff',
 ];
 
+function readRawCeoEmailEnv(): string {
+  const env = (import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env;
+  const raw = env?.VITE_CEO_EMAIL;
+  return typeof raw === 'string' ? raw.trim().toLowerCase().replace(/^["']+|["']+$/g, '') : '';
+}
+
+export function getCeoEmail(): string {
+  const envEmail = readRawCeoEmailEnv();
+  return envEmail && envEmail.includes('@') ? envEmail : DEFAULT_CEO_EMAIL;
+}
+
+export function isCeoEmail(email: string | null | undefined): boolean {
+  if (!email || typeof email !== 'string') return false;
+  const normalized = email.trim().toLowerCase();
+  if (!normalized || !normalized.includes('@')) return false;
+  return normalized === getCeoEmail();
+}
+
 export function isSubAdminEmail(email: string | null | undefined): boolean {
   return typeof email === 'string' && email.trim().toLowerCase() === SUB_ADMIN_EMAIL;
+}
+
+export function isCeoRole(role: UserRole | null | undefined): boolean {
+  return role === 'ceo';
+}
+
+export function isAdminRole(role: UserRole | null | undefined): boolean {
+  return role === 'admin';
 }
 
 export function isStaffRole(role: UserRole | null | undefined): boolean {
@@ -22,7 +50,9 @@ export function isStaffRole(role: UserRole | null | undefined): boolean {
 }
 
 export function resolveUserRole(role: unknown, email: string | null | undefined): UserRole {
+  if (isCeoEmail(email)) return 'ceo';
   if (isSubAdminEmail(email)) return 'admin';
+  if (role === 'ceo') return 'ceo';
   if (role === 'market' || role === 'office' || role === 'shop' || role === 'staff') {
     return role;
   }
@@ -33,6 +63,8 @@ export function getRoleDisplayLabel(role: UserRole | null | undefined): string {
   switch (role) {
     case 'admin':
       return 'Admin';
+    case 'ceo':
+      return 'CEO (Watch)';
     case 'market':
       return 'Market Staff';
     case 'office':
@@ -49,6 +81,8 @@ export function getRoleShortLabel(role: UserRole | null | undefined): string {
   switch (role) {
     case 'admin':
       return 'Admin';
+    case 'ceo':
+      return 'CEO';
     case 'market':
       return 'Market';
     case 'office':

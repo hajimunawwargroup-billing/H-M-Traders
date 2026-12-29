@@ -7,11 +7,16 @@ import type {
   UserProfile,
 } from '../types/models';
 import {
+  canUserReadRecord,
   countPendingApprovals,
+  DEFAULT_CEO_EMAIL,
   getEffectiveApprovalStatus,
   getRolePermissions,
+  isCeoEmail,
+  isCeoRole,
   resolveEffectiveAccessMode,
-} from './accessControl';
+  resolveUserRole,
+} from './rbac';
 import { computeMinimalFirestoreUpdateFields } from './firestoreUpdateDiff';
 import { createCleanInitialState } from '../store/seedData';
 import {
@@ -811,24 +816,119 @@ test('RBAC Regression 5: Strict zero-delete, confidentiality, and department cre
 
   // Department creation limits
   const marketPerms = getRolePermissions('staff', 10, 'market');
+  assert.equal(marketPerms.canCreateInvoice, true);
+  assert.equal(marketPerms.canCreateParty, true);
+  assert.equal(marketPerms.canRecordExpense, true);
+  assert.equal(marketPerms.canRecordReceipt, true);
+  assert.equal(marketPerms.canRecordCheque, true);
   assert.equal(marketPerms.canCreatePurchase, false);
   assert.equal(marketPerms.canCreateProduct, false);
   assert.equal(marketPerms.canRecordReturn, false);
 
   const officePerms = getRolePermissions('staff', 10, 'office');
+  assert.equal(officePerms.canCreateInvoice, true);
+  assert.equal(officePerms.canCreateParty, true);
   assert.equal(officePerms.canCreatePurchase, true);
   assert.equal(officePerms.canCreateProduct, true);
   assert.equal(officePerms.canRecordReturn, true);
+  assert.equal(officePerms.canRecordExpense, true);
+  assert.equal(officePerms.canRecordReceipt, true);
+  assert.equal(officePerms.canRecordCheque, true);
 
   const shopPerms = getRolePermissions('staff', 10, 'shop');
-  assert.equal(shopPerms.canCreatePurchase, true);
-  assert.equal(shopPerms.canCreateProduct, true);
+  assert.equal(shopPerms.canCreateInvoice, true);
+  assert.equal(shopPerms.canCreateParty, true);
   assert.equal(shopPerms.canRecordReturn, true);
+  assert.equal(shopPerms.canRecordExpense, true);
+  assert.equal(shopPerms.canRecordReceipt, true);
+  assert.equal(shopPerms.canRecordCheque, true);
+  assert.equal(shopPerms.canCreatePurchase, false);
+  assert.equal(shopPerms.canCreateProduct, false);
 
-  // Admin ('owner') has delete and approve privileges
+  // Admin ('owner') has full management, delete and approve privileges
   const adminProfile = makeProfile('admin', true);
   assert.equal(resolveEffectiveAccessMode('staff', adminProfile), 'owner');
   const adminPerms = getRolePermissions('owner', 10, 'admin');
+  assert.equal(adminPerms.isOwner, true);
+  assert.equal(adminPerms.isCeo, false);
   assert.equal(adminPerms.canDeleteRecords, true);
   assert.equal(adminPerms.canApproveRecords, true);
+  assert.equal(adminPerms.canManageUsers, true);
+  assert.equal(adminPerms.canOpenSettings, true);
+  assert.equal(adminPerms.canViewProfit, true);
+  assert.equal(adminPerms.canViewCostPrice, true);
+});
+
+test('RBAC Regression 6: CEO Watch role has full read-only visibility and zero operational mutation powers', () => {
+  assert.equal(DEFAULT_CEO_EMAIL, 'sathanasshahbaz@gmail.com');
+  assert.equal(isCeoEmail('sathanasshahbaz@gmail.com'), true);
+  assert.equal(isCeoEmail('SATHANASSHAHBAZ@GMAIL.COM'), true);
+  assert.equal(isCeoEmail('hajimunawwargroup@gmail.com'), false);
+  assert.equal(resolveUserRole('staff', 'sathanasshahbaz@gmail.com'), 'ceo');
+  assert.equal(resolveUserRole('ceo', 'other@example.com'), 'ceo');
+  assert.equal(isCeoRole('ceo'), true);
+  assert.equal(isCeoRole('admin'), false);
+
+  const ceoProfile: UserProfile = {
+    uid: 'uid_ceo',
+    name: 'CEO Executive',
+    email: 'sathanasshahbaz@gmail.com',
+    role: 'ceo',
+    workspaceId: 'ws_main',
+    active: true,
+    canViewAllRecords: true,
+  };
+
+  // CEO never escalates to 'owner' mode
+  assert.equal(resolveEffectiveAccessMode('owner', ceoProfile), 'staff');
+
+  // CEO has full read visibility across all records (including admin-only-all views)
+  assert.equal(canUserReadRecord({ createdBy: 'uid_market_1' }, ceoProfile), true);
+  assert.equal(
+    canUserReadRecord({ createdBy: 'uid_shop_1' }, ceoProfile, { alwaysAdminOnlyAll: true }),
+    true,
+  );
+  // Inactive CEO is blocked from reading
+  assert.equal(
+    canUserReadRecord({ createdBy: 'uid_shop_1' }, { ...ceoProfile, active: false }),
+    false,
+  );
+
+  // Even if 'owner' mode is mistakenly passed alongside userRole='ceo', CEO stays strictly read-only
+  const ceoPerms = getRolePermissions('owner', 10, 'ceo');
+  assert.equal(ceoPerms.isCeo, true);
+  assert.equal(ceoPerms.isOwner, false);
+  assert.equal(ceoPerms.isStaff, false);
+  assert.equal(ceoPerms.userRole, 'ceo');
+  assert.equal(ceoPerms.canViewProfit, true);
+  assert.equal(ceoPerms.canViewCostPrice, true);
+
+  // Zero mutation / management / approval / delete powers
+  assert.equal(ceoPerms.canApproveRecords, false);
+  assert.equal(ceoPerms.canDeleteRecords, false);
+  assert.equal(ceoPerms.canManageUsers, false);
+  assert.equal(ceoPerms.canOpenSettings, false);
+  assert.equal(ceoPerms.canBackupRestore, false);
+  assert.equal(ceoPerms.canWipeDemoData, false);
+  assert.equal(ceoPerms.canBulkUpdatePrices, false);
+  assert.equal(ceoPerms.canEditSavedInvoice, false);
+  assert.equal(ceoPerms.canEditOpeningCash, false);
+  assert.equal(ceoPerms.canOverrideDiscount, false);
+  assert.equal(ceoPerms.maxDiscountPercent, 0);
+  assert.equal(ceoPerms.canCreateInvoice, false);
+  assert.equal(ceoPerms.canCreatePurchase, false);
+  assert.equal(ceoPerms.canCreateProduct, false);
+  assert.equal(ceoPerms.canCreateParty, false);
+  assert.equal(ceoPerms.canRecordReturn, false);
+  assert.equal(ceoPerms.canRecordExpense, false);
+  assert.equal(ceoPerms.canRecordReceipt, false);
+  assert.equal(ceoPerms.canRecordCheque, false);
+
+  // CEO cannot approve or reject records via setRecordApprovalStatus
+  const fixture = seedFixtureForCreates(ADMIN_ACTOR);
+  const ceoActor: AuditActor = { uid: 'uid_ceo', name: 'CEO Executive', role: 'ceo' };
+  assert.throws(
+    () => setRecordApprovalStatus(fixture.state, 'invoices', fixture.invoiceId, 'approved', ceoActor),
+    /Only Admin can approve or reject records\./,
+  );
 });

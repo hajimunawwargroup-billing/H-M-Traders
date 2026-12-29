@@ -34,7 +34,7 @@ export type AppAccessMode = 'owner' | 'staff';
 
 export type StaffDepartmentRole = 'market' | 'office' | 'shop' | 'staff';
 
-export type UserRole = 'admin' | StaffDepartmentRole;
+export type UserRole = 'admin' | 'ceo' | StaffDepartmentRole;
 
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected';
 

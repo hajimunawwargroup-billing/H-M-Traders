@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ClipboardCheck,
   Cloud,
+  Eye,
   FileText,
   LayoutDashboard,
   Loader2,
@@ -347,11 +348,13 @@ export function AppShell({
                   className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
                     userRole === 'admin'
                       ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300'
-                      : userRole === 'market'
-                        ? 'bg-purple-100 text-purple-800 dark:bg-purple-950/70 dark:text-purple-300'
-                        : userRole === 'office'
-                          ? 'bg-sky-100 text-sky-800 dark:bg-sky-950/70 dark:text-sky-300'
-                          : 'bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300'
+                      : userRole === 'ceo'
+                        ? 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950/70 dark:text-indigo-300'
+                        : userRole === 'market'
+                          ? 'bg-purple-100 text-purple-800 dark:bg-purple-950/70 dark:text-purple-300'
+                          : userRole === 'office'
+                            ? 'bg-sky-100 text-sky-800 dark:bg-sky-950/70 dark:text-sky-300'
+                            : 'bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300'
                   }`}
                 >
                   {getRoleShortLabel(userRole)}
@@ -578,6 +581,15 @@ export function AppShell({
               >
                 <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
                 <span className="hidden sm:inline">Admin</span>
+              </div>
+            ) : userRole === 'ceo' ? (
+              <div
+                data-testid="role-badge-ceo"
+                title="Signed in as CEO Watch — full executive read-only oversight"
+                className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-1.5 text-xs font-semibold text-indigo-800 whitespace-nowrap dark:border-indigo-800/70 dark:bg-indigo-950/50 dark:text-indigo-300 sm:gap-1.5 sm:px-2.5"
+              >
+                <Eye className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
+                <span>CEO Watch</span>
               </div>
             ) : (
               <div

@@ -40,6 +40,7 @@ import {
 } from './store/cloudSync';
 import {
   ensureUserProfile,
+  listWorkspaceUsers,
   mapFirebaseAuthError,
   sendPasswordReset,
   signInWithEmail,
@@ -122,6 +123,7 @@ import { AppShell, type CloudSyncState } from './components/AppShell';
 import { BrandLogo } from './components/BrandLogo';
 import { LandingPage } from './components/LandingPage';
 import { DashboardView } from './components/DashboardView';
+import { CeoDashboardView } from './components/CeoDashboardView';
 import { InventoryView } from './components/InventoryView';
 import { SalesView, type SalesSubView } from './components/SalesView';
 import { PurchasesView } from './components/PurchasesView';
@@ -176,6 +178,8 @@ export function App() {
   const [authInfo, setAuthInfo] = useState('');
   const [cloudUser, setCloudUser] = useState<User | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
+  const [workspaceUsers, setWorkspaceUsers] = useState<UserProfile[]>([]);
+  const [workspaceUsersLoading, setWorkspaceUsersLoading] = useState(false);
   const loginIntentRef = useRef<'admin' | 'staff' | undefined>(undefined);
   const lastAuthUidRef = useRef<string | null>(null);
   const activeSessionRef = useRef<{ wsId: string; uid: string } | null>(null);
@@ -444,6 +448,7 @@ export function App() {
         setState(clean);
         setCloudUser(null);
         setUserProfile(null);
+        setWorkspaceUsers([]);
         setAccessMode('staff');
         setPendingWriteCount(0);
         setLastSyncedAt(null);
@@ -497,10 +502,24 @@ export function App() {
         setAuthError('');
         setAuthLoading(false);
 
-        if (profile.role === 'staff') {
+        if (profile.role !== 'admin') {
           setSettingsOpen(false);
           setBulkPriceOpen(false);
           setImportModalOpen(false);
+        }
+
+        if (profile.role === 'ceo') {
+          setWorkspaceUsersLoading(true);
+          void listWorkspaceUsers(wsId)
+            .then((users) => {
+              if (active) setWorkspaceUsers(users);
+            })
+            .catch(() => {
+              // Non-fatal: CeoDashboardView still aggregates activity from record attributions
+            })
+            .finally(() => {
+              if (active) setWorkspaceUsersLoading(false);
+            });
         }
 
         const exists = await checkWorkspaceExists(wsId);
@@ -1560,6 +1579,7 @@ export function App() {
         cloudSyncState={cloudSyncState}
         accessMode={effectiveAccessMode}
         showTopNewInvoice={
+          perms.canCreateInvoice &&
           activeView !== 'dashboard' &&
           !(activeView === 'sales' && (salesMode === 'new' || salesMode === 'edit'))
         }
@@ -1577,37 +1597,55 @@ export function App() {
         onSignOutCloud={handleSignOutCloud}
       >
         {activeView === 'dashboard' && (
-          <DashboardView
-            state={scopedState}
-            accessMode={effectiveAccessMode}
-            userRole={userProfile.role}
-            onApproveRecord={handleApproveRecord}
-            onRejectRecord={handleRejectRecord}
-            onNewInvoice={handleQuickNewInvoice}
-            onAddPurchase={handleQuickNewPurchase}
-            onAddProduct={() => {
-              if (!perms.canCreateProduct) {
-                showToast('Market staff cannot add products.', 'error');
-                return;
-              }
-              setEditingProduct(null);
-              setProductModalOpen(true);
-            }}
-            onOpenInvoice={handleOpenInvoice}
-            onNavigateInventory={(filterLow) => {
-              setInventoryLowOnly(Boolean(filterLow));
-              setInventoryLowFilterKey((k) => k + 1);
-              setActiveView('inventory');
-              applyRoute('/inventory');
-            }}
-            onNavigateSales={() => handleNavigate('sales')}
-            onNavigateAccounts={(tab = 'directory') => {
-              setAccountsInitialTab(tab);
-              setAccountsTabKey((k) => k + 1);
-              setActiveView('accounts');
-              applyRoute('/ledger');
-            }}
-          />
+          userProfile.role === 'ceo' ? (
+            <CeoDashboardView
+              state={scopedState}
+              workspaceUsers={workspaceUsers}
+              usersLoading={workspaceUsersLoading}
+              onRefreshUsers={() => {
+                if (!activeWorkspaceId) return;
+                setWorkspaceUsersLoading(true);
+                void listWorkspaceUsers(activeWorkspaceId)
+                  .then((users) => setWorkspaceUsers(users))
+                  .catch(() => showToast('Could not refresh team list.', 'error'))
+                  .finally(() => setWorkspaceUsersLoading(false));
+              }}
+              onOpenInvoice={handleOpenInvoice}
+              onNavigate={handleNavigate}
+            />
+          ) : (
+            <DashboardView
+              state={scopedState}
+              accessMode={effectiveAccessMode}
+              userRole={userProfile.role}
+              onApproveRecord={handleApproveRecord}
+              onRejectRecord={handleRejectRecord}
+              onNewInvoice={handleQuickNewInvoice}
+              onAddPurchase={handleQuickNewPurchase}
+              onAddProduct={() => {
+                if (!perms.canCreateProduct) {
+                  showToast('Your role cannot add products.', 'error');
+                  return;
+                }
+                setEditingProduct(null);
+                setProductModalOpen(true);
+              }}
+              onOpenInvoice={handleOpenInvoice}
+              onNavigateInventory={(filterLow) => {
+                setInventoryLowOnly(Boolean(filterLow));
+                setInventoryLowFilterKey((k) => k + 1);
+                setActiveView('inventory');
+                applyRoute('/inventory');
+              }}
+              onNavigateSales={() => handleNavigate('sales')}
+              onNavigateAccounts={(tab = 'directory') => {
+                setAccountsInitialTab(tab);
+                setAccountsTabKey((k) => k + 1);
+                setActiveView('accounts');
+                applyRoute('/ledger');
+              }}
+            />
+          )
         )}
 
         {activeView === 'inventory' && (

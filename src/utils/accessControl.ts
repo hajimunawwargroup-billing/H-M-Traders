@@ -5,6 +5,7 @@ export const DEFAULT_MAX_STAFF_DISCOUNT_PERCENT = 10;
 
 export interface RolePermissions {
   isOwner: boolean;
+  isCeo: boolean;
   isStaff: boolean;
   userRole: UserRole;
   canApproveRecords: boolean;
@@ -70,7 +71,7 @@ export function canUserReadRecord(
   options?: { alwaysAdminOnlyAll?: boolean },
 ): boolean {
   if (!profile || !profile.active) return false;
-  if (profile.role === 'admin') return true;
+  if (profile.role === 'admin' || profile.role === 'ceo') return true;
   if (!options?.alwaysAdminOnlyAll && profile.canViewAllRecords === true) return true;
   return Boolean(record.createdBy && record.createdBy === profile.uid);
 }
@@ -123,16 +124,55 @@ export function getRolePermissions(
   maxStaffDiscountPercent?: number | null,
   userRole?: UserRole | null,
 ): RolePermissions {
-  const isOwner = mode === 'owner';
-  const effectiveRole: UserRole = isOwner
-    ? 'admin'
-    : userRole && userRole !== 'admin'
-      ? userRole
-      : 'staff';
-  const isMarket = !isOwner && effectiveRole === 'market';
+  const isCeo = userRole === 'ceo';
+  const isOwner = !isCeo && mode === 'owner';
+  const effectiveRole: UserRole = isCeo
+    ? 'ceo'
+    : isOwner
+      ? 'admin'
+      : userRole && userRole !== 'admin'
+        ? userRole
+        : 'staff';
   const staffLimit = normalizeMaxStaffDiscount(maxStaffDiscountPercent);
+
+  if (isCeo) {
+    // Executive Watch / Read-Only Oversight: full visibility (including profit & cost), zero mutations
+    return {
+      isOwner: false,
+      isCeo: true,
+      isStaff: false,
+      userRole: 'ceo',
+      canApproveRecords: false,
+      canViewProfit: true,
+      canViewCostPrice: true,
+      canBulkUpdatePrices: false,
+      canOpenSettings: false,
+      canBackupRestore: false,
+      canWipeDemoData: false,
+      canManageUsers: false,
+      canEditSavedInvoice: false,
+      canDeleteRecords: false,
+      canEditOpeningCash: false,
+      canOverrideDiscount: false,
+      maxDiscountPercent: 0,
+      canCreateInvoice: false,
+      canCreatePurchase: false,
+      canCreateProduct: false,
+      canCreateParty: false,
+      canRecordReturn: false,
+      canRecordExpense: false,
+      canRecordReceipt: false,
+      canRecordCheque: false,
+    };
+  }
+
+  const isOffice = !isOwner && effectiveRole === 'office';
+  const isMarket = !isOwner && effectiveRole === 'market';
+  const isShop = !isOwner && (effectiveRole === 'shop' || effectiveRole === 'staff');
+
   return {
     isOwner,
+    isCeo: false,
     isStaff: !isOwner,
     userRole: effectiveRole,
     // Strictly Admin-only approvals & deletions — NO non-admin role can ever approve or delete
@@ -149,15 +189,19 @@ export function getRolePermissions(
     canEditOpeningCash: isOwner,
     canOverrideDiscount: isOwner,
     maxDiscountPercent: isOwner ? 100 : staffLimit,
-    // Department-level operational creation permissions
+    // Department-level operational creation permissions:
+    // - admin: all true
+    // - office: all creation flags true (pending Admin approval)
+    // - shop / legacy staff: invoice, party, return, expense, receipt, cheque = true; purchase & product = false
+    // - market: invoice, party, expense, receipt, cheque = true; purchase, product, return = false
     canCreateInvoice: true,
-    canCreatePurchase: !isMarket,
-    canCreateProduct: !isMarket,
+    canCreatePurchase: isOwner || isOffice,
+    canCreateProduct: isOwner || isOffice,
     canCreateParty: true,
-    canRecordReturn: !isMarket,
+    canRecordReturn: isOwner || isOffice || isShop,
     canRecordExpense: true,
     canRecordReceipt: true,
-    canRecordCheque: true,
+    canRecordCheque: !isMarket ? true : true,
   };
 }
 

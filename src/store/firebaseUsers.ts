@@ -36,6 +36,7 @@ import {
 import type { StaffDepartmentRole, UserProfile } from '../types/models';
 import {
   hasExplicitAdminWhitelistEnv,
+  isCeoEmail,
   isStaffRole,
   isSubAdminEmail,
   isWhitelistedAdminEmail,
@@ -128,11 +129,12 @@ export async function ensureUserProfile(
         throw new Error('Your staff account has been deactivated by the Admin. Contact H.M TRADERS Admin.');
       }
       if (isGoogle) {
-        if (profile.role !== 'admin') {
+        if (profile.role !== 'admin' && profile.role !== 'ceo') {
           await signOut(auth).catch(() => undefined);
-          throw new Error('Google Sign-In is restricted to Admin accounts. Staff must use Email/Password.');
+          throw new Error('Google Sign-In is restricted to Admin and CEO accounts. Staff must use Email/Password.');
         }
         if (
+          profile.role === 'admin' &&
           hasExplicitAdminWhitelistEnv() &&
           !isWhitelistedAdminEmail(user.email) &&
           !isSubAdminEmail(user.email)
@@ -140,12 +142,54 @@ export async function ensureUserProfile(
           await signOut(auth).catch(() => undefined);
           throw new Error('Access denied: This Google email is not on the H.M Traders Admin whitelist.');
         }
+        if (profile.role === 'ceo' && !isCeoEmail(user.email)) {
+          await signOut(auth).catch(() => undefined);
+          throw new Error('Access denied: This Google email does not match the configured CEO Watch account.');
+        }
       }
-      if (loginIntent === 'admin' && profile.role !== 'admin') {
+      if (loginIntent === 'admin' && profile.role !== 'admin' && profile.role !== 'ceo') {
         await signOut(auth).catch(() => undefined);
         throw new Error('This is a Staff account. Please sign in using Staff Login.');
       }
       return profile;
+    }
+
+    if (isCeoEmail(user.email)) {
+      const displayName = (user.displayName || user.email?.split('@')[0] || 'CEO').trim().slice(0, 120);
+      const email = (user.email || '').trim().toLowerCase().slice(0, 160);
+      let resolvedWorkspaceId = user.uid;
+      try {
+        const adminQ = query(collection(db, 'users'), where('role', '==', 'admin'), limit(1));
+        const adminSnap = await getDocs(adminQ);
+        if (!adminSnap.empty) {
+          const adminDoc = adminSnap.docs[0].data();
+          if (typeof adminDoc.workspaceId === 'string' && adminDoc.workspaceId.trim()) {
+            resolvedWorkspaceId = adminDoc.workspaceId.trim();
+          }
+        }
+      } catch {
+        // Fallback to user.uid if admin lookup fails before bootstrap
+      }
+      await setDoc(ref, {
+        uid: user.uid,
+        name: displayName,
+        email,
+        role: 'ceo',
+        workspaceId: resolvedWorkspaceId,
+        active: true,
+        canViewAllRecords: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      return {
+        uid: user.uid,
+        name: displayName,
+        email,
+        role: 'ceo',
+        workspaceId: resolvedWorkspaceId,
+        active: true,
+        canViewAllRecords: true,
+      };
     }
 
     if (loginIntent === 'staff') {
@@ -204,7 +248,8 @@ export async function listWorkspaceUsers(workspaceId: string): Promise<UserProfi
       list.push(mapUserProfileDoc(docSnap.id, docSnap.data()));
     });
     return list.sort((a, b) => {
-      if (a.role !== b.role) return a.role === 'admin' ? -1 : 1;
+      const rank = (r: UserProfile['role']) => (r === 'admin' ? 0 : r === 'ceo' ? 1 : 2);
+      if (rank(a.role) !== rank(b.role)) return rank(a.role) - rank(b.role);
       return a.name.localeCompare(b.name);
     });
   } catch (error) {

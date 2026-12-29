@@ -99,7 +99,7 @@ export function buildWorkspaceFields(company: CompanyProfile) {
   };
 }
 
-const VALID_ROLES = new Set<UserRole>(['admin', 'market', 'office', 'shop', 'staff']);
+const VALID_ROLES = new Set<UserRole>(['admin', 'ceo', 'market', 'office', 'shop', 'staff']);
 const VALID_APPROVAL_STATUSES = new Set<ApprovalStatus>(['pending', 'approved', 'rejected']);
 
 function optionalCreatorFields(item: ApprovalMeta) {
@@ -581,6 +581,10 @@ export async function syncStateDeltaToCloud(
   knownPaths: Set<string>,
   role: UserRole = 'admin',
 ): Promise<void> {
+  if (role === 'ceo') {
+    // CEO Watch role is strictly read-only — never write/update/delete to Firestore
+    return;
+  }
   const wsPath = `workspaces/${uid}`;
   const isAdmin = role === 'admin';
 
@@ -917,8 +921,10 @@ export function subscribeWorkspaceCloud(
 ): Unsubscribe {
   const role: UserRole = options?.role ?? 'admin';
   const isAdmin = role === 'admin';
+  const isCeo = role === 'ceo';
+  const canReadAllWorkspaceData = isAdmin || isCeo;
   const viewerUid = options?.viewerUid ?? uid;
-  const canViewAllRecords = options?.canViewAllRecords ?? isAdmin;
+  const canViewAllRecords = options?.canViewAllRecords ?? canReadAllWorkspaceData;
   const onSyncMetadata = options?.onSyncMetadata;
 
   const wsPath = `workspaces/${uid}`;
@@ -936,7 +942,7 @@ export function subscribeWorkspaceCloud(
   const ready = {
     ws: false,
     products: false,
-    productCosts: !isAdmin,
+    productCosts: !canReadAllWorkspaceData,
     parties: false,
     invoices: false,
     salesReturns: false,
@@ -969,7 +975,7 @@ export function subscribeWorkspaceCloud(
   };
 
   const mergeProductsWithCosts = (): Product[] => {
-    if (!isAdmin) {
+    if (!canReadAllWorkspaceData) {
       return rawProducts.map((p) => ({
         ...p,
         costPrice: 0,
@@ -1114,7 +1120,7 @@ export function subscribeWorkspaceCloud(
     );
   }
 
-  if (isAdmin) {
+  if (canReadAllWorkspaceData) {
     const costsPath = `${wsPath}/productCosts`;
     const costsQ = query(
       collection(db, 'workspaces', uid, 'productCosts'),
@@ -1158,8 +1164,8 @@ export function subscribeWorkspaceCloud(
     );
   }
 
-  const scopeBillingByCreator = !isAdmin && !canViewAllRecords;
-  const scopeAdminOnlyByCreator = !isAdmin;
+  const scopeBillingByCreator = !canReadAllWorkspaceData && !canViewAllRecords;
+  const scopeAdminOnlyByCreator = !canReadAllWorkspaceData;
 
   subListener('products', mapDocToProduct, (v) => { rawProducts = v; }, { maxDocs: 2000 });
   subListener('parties', mapDocToParty, (v) => { parties = v; });

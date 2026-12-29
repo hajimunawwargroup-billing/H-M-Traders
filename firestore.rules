@@ -69,6 +69,16 @@ service cloud.firestore {
         ];
     }
 
+    // IMPORTANT: Keep CEO Google email in lowercase synchronized with VITE_CEO_EMAIL / DEFAULT_CEO_EMAIL.
+    function isWhitelistedCeoAuth() {
+      return isSignedIn()
+        && ('email' in request.auth.token)
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() in [
+          'sathanasshahbaz@gmail.com'
+        ];
+    }
+
     function staffCanViewAll() {
       return hasUserProfile(request.auth.uid)
         && ('canViewAllRecords' in userProfileDoc(request.auth.uid))
@@ -105,6 +115,25 @@ service cloud.firestore {
         );
     }
 
+    // Workspace CEO: whitelisted CEO auth or an active CEO profile bound to this workspace (read-only oversight)
+    function isWorkspaceCeo(workspaceId) {
+      return isSignedIn()
+        && isValidId(workspaceId)
+        && (
+          isWhitelistedCeoAuth()
+          || (
+            hasUserProfile(request.auth.uid)
+            && userProfileDoc(request.auth.uid).role == 'ceo'
+            && userProfileDoc(request.auth.uid).active == true
+            && userProfileDoc(request.auth.uid).workspaceId == workspaceId
+          )
+        );
+    }
+
+    function canReadWorkspaceAll(workspaceId) {
+      return isWorkspaceAdmin(workspaceId) || isWorkspaceCeo(workspaceId);
+    }
+
     // Workspace Staff: an active department staff user explicitly bound to this workspace by the Admin
     function isWorkspaceStaff(workspaceId) {
       return isSignedIn()
@@ -116,7 +145,7 @@ service cloud.firestore {
     }
 
     function isValidApprovalMeta(data) {
-      return (!('createdByRole' in data) || data.createdByRole in ['admin', 'staff', 'market', 'office', 'shop'])
+      return (!('createdByRole' in data) || data.createdByRole in ['admin', 'ceo', 'staff', 'market', 'office', 'shop'])
         && (!('approvalStatus' in data) || data.approvalStatus in ['pending', 'approved', 'rejected'])
         && (!('approvedBy' in data) || isStr(data.approvedBy, 128))
         && (!('approvedByName' in data) || isStr(data.approvedByName, 120))
@@ -129,7 +158,7 @@ service cloud.firestore {
     }
 
     function isWorkspaceMember(workspaceId) {
-      return isWorkspaceAdmin(workspaceId) || isWorkspaceStaff(workspaceId);
+      return isWorkspaceAdmin(workspaceId) || isWorkspaceCeo(workspaceId) || isWorkspaceStaff(workspaceId);
     }
 
     function hasValidParentWorkspace(workspaceId) {
@@ -163,7 +192,7 @@ service cloud.firestore {
         && data.uid == userId
         && isNonEmptyStr(data.name, 120)
         && isStr(data.email, 160)
-        && data.role in ['admin', 'staff', 'market', 'office', 'shop']
+        && data.role in ['admin', 'ceo', 'staff', 'market', 'office', 'shop']
         && isValidId(data.workspaceId)
         && data.active is bool
         && (!('canViewAllRecords' in data) || data.canViewAllRecords is bool)
@@ -521,9 +550,13 @@ service cloud.firestore {
         && (
           request.auth.uid == userId
           || isWorkspaceAdmin(existing().workspaceId)
+          || isWhitelistedCeoAuth()
+          || isWorkspaceCeo(existing().workspaceId)
         );
 
-      allow list: if isWorkspaceAdmin(existing().workspaceId);
+      allow list: if isWorkspaceAdmin(existing().workspaceId)
+        || isWhitelistedCeoAuth()
+        || isWorkspaceCeo(existing().workspaceId);
 
       allow create: if isSignedIn()
         && isValidId(userId)
@@ -537,6 +570,14 @@ service cloud.firestore {
             && isWhitelistedAdminAuth()
             && incoming().role == 'admin'
             && incoming().workspaceId == request.auth.uid
+            && incoming().active == true
+          )
+          ||
+          // Self-bootstrap CEO profile strictly restricted to whitelisted CEO email
+          (
+            request.auth.uid == userId
+            && isWhitelistedCeoAuth()
+            && incoming().role == 'ceo'
             && incoming().active == true
           )
           ||
@@ -594,8 +635,8 @@ service cloud.firestore {
       allow delete: if false;
 
       match /productCosts/{productId} {
-        allow get: if isWorkspaceAdmin(workspaceId) && isValidId(productId) && hasValidParentWorkspace(workspaceId);
-        allow list: if isWorkspaceAdmin(workspaceId) && existing().ownerId == workspaceId && hasValidParentWorkspace(workspaceId);
+        allow get: if canReadWorkspaceAll(workspaceId) && isValidId(productId) && hasValidParentWorkspace(workspaceId);
+        allow list: if canReadWorkspaceAll(workspaceId) && existing().ownerId == workspaceId && hasValidParentWorkspace(workspaceId);
 
         allow create: if isWorkspaceAdmin(workspaceId)
           && isValidId(productId)
@@ -736,7 +777,7 @@ service cloud.firestore {
         allow get: if isValidId(invoiceId)
           && hasValidParentWorkspace(workspaceId)
           && (
-            isWorkspaceAdmin(workspaceId)
+            canReadWorkspaceAll(workspaceId)
             || (
               isWorkspaceStaff(workspaceId)
               && (
@@ -749,7 +790,7 @@ service cloud.firestore {
         allow list: if existing().ownerId == workspaceId
           && hasValidParentWorkspace(workspaceId)
           && (
-            isWorkspaceAdmin(workspaceId)
+            canReadWorkspaceAll(workspaceId)
             || (
               isWorkspaceStaff(workspaceId)
               && (
@@ -804,7 +845,7 @@ service cloud.firestore {
         allow get: if isValidId(returnId)
           && hasValidParentWorkspace(workspaceId)
           && (
-            isWorkspaceAdmin(workspaceId)
+            canReadWorkspaceAll(workspaceId)
             || (
               isWorkspaceStaff(workspaceId)
               && (
@@ -817,7 +858,7 @@ service cloud.firestore {
         allow list: if existing().ownerId == workspaceId
           && hasValidParentWorkspace(workspaceId)
           && (
-            isWorkspaceAdmin(workspaceId)
+            canReadWorkspaceAll(workspaceId)
             || (
               isWorkspaceStaff(workspaceId)
               && (
@@ -862,7 +903,7 @@ service cloud.firestore {
         allow get: if isValidId(purchaseId)
           && hasValidParentWorkspace(workspaceId)
           && (
-            isWorkspaceAdmin(workspaceId)
+            canReadWorkspaceAll(workspaceId)
             || (
               isWorkspaceStaff(workspaceId)
               && ('createdBy' in existing())
@@ -873,7 +914,7 @@ service cloud.firestore {
         allow list: if existing().ownerId == workspaceId
           && hasValidParentWorkspace(workspaceId)
           && (
-            isWorkspaceAdmin(workspaceId)
+            canReadWorkspaceAll(workspaceId)
             || (
               isWorkspaceStaff(workspaceId)
               && ('createdBy' in existing())
@@ -916,7 +957,7 @@ service cloud.firestore {
         allow get: if isValidId(paymentId)
           && hasValidParentWorkspace(workspaceId)
           && (
-            isWorkspaceAdmin(workspaceId)
+            canReadWorkspaceAll(workspaceId)
             || (
               isWorkspaceStaff(workspaceId)
               && (
@@ -929,7 +970,7 @@ service cloud.firestore {
         allow list: if existing().ownerId == workspaceId
           && hasValidParentWorkspace(workspaceId)
           && (
-            isWorkspaceAdmin(workspaceId)
+            canReadWorkspaceAll(workspaceId)
             || (
               isWorkspaceStaff(workspaceId)
               && (
@@ -974,7 +1015,7 @@ service cloud.firestore {
         allow get: if isValidId(expenseId)
           && hasValidParentWorkspace(workspaceId)
           && (
-            isWorkspaceAdmin(workspaceId)
+            canReadWorkspaceAll(workspaceId)
             || (
               isWorkspaceStaff(workspaceId)
               && ('createdBy' in existing())
@@ -985,7 +1026,7 @@ service cloud.firestore {
         allow list: if existing().ownerId == workspaceId
           && hasValidParentWorkspace(workspaceId)
           && (
-            isWorkspaceAdmin(workspaceId)
+            canReadWorkspaceAll(workspaceId)
             || (
               isWorkspaceStaff(workspaceId)
               && ('createdBy' in existing())
@@ -1028,7 +1069,7 @@ service cloud.firestore {
         allow get: if isValidId(chequeId)
           && hasValidParentWorkspace(workspaceId)
           && (
-            isWorkspaceAdmin(workspaceId)
+            canReadWorkspaceAll(workspaceId)
             || (
               isWorkspaceStaff(workspaceId)
               && (
@@ -1041,7 +1082,7 @@ service cloud.firestore {
         allow list: if existing().ownerId == workspaceId
           && hasValidParentWorkspace(workspaceId)
           && (
-            isWorkspaceAdmin(workspaceId)
+            canReadWorkspaceAll(workspaceId)
             || (
               isWorkspaceStaff(workspaceId)
               && (

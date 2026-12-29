@@ -68,11 +68,13 @@ export function RolePill({ role }: RolePillProps) {
   const styles =
     role === 'admin'
       ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300'
-      : role === 'market'
-        ? 'bg-purple-100 text-purple-800 dark:bg-purple-950/70 dark:text-purple-300'
-        : role === 'office'
-          ? 'bg-sky-100 text-sky-800 dark:bg-sky-950/70 dark:text-sky-300'
-          : 'bg-blue-100 text-blue-800 dark:bg-blue-950/70 dark:text-blue-300';
+      : role === 'ceo'
+        ? 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950/70 dark:text-indigo-300'
+        : role === 'market'
+          ? 'bg-purple-100 text-purple-800 dark:bg-purple-950/70 dark:text-purple-300'
+          : role === 'office'
+            ? 'bg-sky-100 text-sky-800 dark:bg-sky-950/70 dark:text-sky-300'
+            : 'bg-blue-100 text-blue-800 dark:bg-blue-950/70 dark:text-blue-300';
 
   return (
     <span

@@ -517,7 +517,7 @@ test('Go-Live QA 6: Market/Office/Shop department roles, Admin approval queue, a
   assert.equal(adminPerms.canDeleteRecords, true);
   assert.equal(adminPerms.canApproveRecords, true);
 
-  // Market staff restricted from Purchase/Product/Return creation; Office & Shop allowed
+  // Market staff restricted from Purchase/Product/Return; Shop restricted from Purchase/Product (Return allowed); Office allowed all
   assert.equal(marketPerms.canCreatePurchase, false);
   assert.equal(marketPerms.canCreateProduct, false);
   assert.equal(marketPerms.canRecordReturn, false);
@@ -525,8 +525,10 @@ test('Go-Live QA 6: Market/Office/Shop department roles, Admin approval queue, a
   assert.equal(marketPerms.canRecordReceipt, true);
   assert.equal(officePerms.canCreatePurchase, true);
   assert.equal(officePerms.canCreateProduct, true);
-  assert.equal(shopPerms.canCreatePurchase, true);
-  assert.equal(shopPerms.canCreateProduct, true);
+  assert.equal(shopPerms.canCreatePurchase, false);
+  assert.equal(shopPerms.canCreateProduct, false);
+  assert.equal(shopPerms.canRecordReturn, true);
+  assert.equal(shopPerms.canCreateInvoice, true);
 
   // Legacy record without approvalStatus defaults to approved
   assert.equal(getEffectiveApprovalStatus({}), 'approved');
