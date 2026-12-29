@@ -22,6 +22,27 @@ export function sanitizeKgPerPcs(val: number | undefined | null): number {
   return Math.round(n * 1000) / 1000;
 }
 
+/**
+ * Strips stray leading/trailing quotation marks imported from CSV/Excel cells
+ * (e.g. `"SONEX FIT P/lug Elbow +` -> `SONEX FIT P/lug Elbow +`) while preserving
+ * legitimate inch symbols like `4"` or `1/2"` when preceded by a digit or fraction.
+ */
+export function sanitizeProductName(raw: string): string {
+  let s = String(raw ?? '').trim();
+  // Remove leading stray quote characters
+  s = s.replace(/^["'“”‘’]+/, '').trim();
+  // Remove trailing stray quotes ONLY when NOT immediately preceded by a digit/fraction inch mark
+  while (/["'“”‘’]$/.test(s)) {
+    const beforeLast = s.length >= 2 ? s[s.length - 2] : '';
+    const lastChar = s[s.length - 1];
+    if (lastChar === '"' && /[\d½¼¾⅛⅜⅝⅞]/.test(beforeLast)) {
+      break;
+    }
+    s = s.slice(0, -1).trim();
+  }
+  return s;
+}
+
 export interface ResolvedSalePricing {
   rate: number;
   discountPercent: number;

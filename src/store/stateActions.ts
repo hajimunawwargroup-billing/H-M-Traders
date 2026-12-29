@@ -45,7 +45,15 @@ import {
   clampDiscountPercent,
   isQuantityTracked,
   sanitizeKgPerPcs,
+  sanitizeProductName,
 } from '../utils/wholesaleProduct';
+
+export const WALK_IN_CUSTOMER_ID = 'walk-in';
+
+export function isWalkInCustomerId(customerId: string | null | undefined): boolean {
+  const id = (customerId ?? '').trim();
+  return !id || id === WALK_IN_CUSTOMER_ID;
+}
 
 export interface ProductInput {
   id?: string;
@@ -193,7 +201,7 @@ export function saveProduct(state: AppState, input: ProductInput): { state: AppS
         ...p,
         code: finalCode,
         sku: finalCode,
-        name: input.name.trim(),
+        name: sanitizeProductName(input.name),
         urduName: input.urduName.trim(),
         brand: cleanBrand,
         packing: cleanPacking,
@@ -234,7 +242,7 @@ export function saveProduct(state: AppState, input: ProductInput): { state: AppS
     id: createId('prod'),
     code: finalCode,
     sku: finalCode,
-    name: input.name.trim(),
+    name: sanitizeProductName(input.name),
     urduName: input.urduName.trim(),
     brand: cleanBrand,
     packing: cleanPacking,
@@ -318,7 +326,7 @@ export function importProductsBatch(
 
   for (const row of validRows) {
     const cleanCode = row.code.trim().slice(0, 60);
-    const cleanName = row.name.trim().slice(0, 160);
+    const cleanName = sanitizeProductName(row.name).slice(0, 160);
     const normKey = cleanCode.toLowerCase();
     const existingIdx = indexByNormCode.get(normKey);
 
@@ -466,6 +474,23 @@ export function applyBulkPriceUpdate(
     state: { ...state, products },
     updatedCount,
   };
+}
+
+export function quickUpdateProductRate(
+  state: AppState,
+  productId: string,
+  nextRate: number,
+): { state: AppState; product: Product | null } {
+  const safeRate = Math.max(0, roundMoney(Number(nextRate) || 0));
+  const today = getTodayIso();
+  let updated: Product | null = null;
+  const products = state.products.map((p) => {
+    if (p.id !== productId) return p;
+    updated = { ...p, rate: safeRate, updatedAt: today };
+    return updated;
+  });
+  if (!updated) return { state, product: null };
+  return { state: { ...state, products }, product: updated };
 }
 
 export function deleteProduct(state: AppState, productId: string): AppState {
@@ -663,7 +688,10 @@ export function validateStockForInvoice(
 
 export interface CreateInvoiceInput {
   invoiceNo?: string;
-  customerId: string;
+  customerId?: string;
+  customerName?: string;
+  customerAccountNo?: string;
+  saveAsNewCustomer?: boolean;
   date: string;
   termsDays: number;
   dueDate?: string;
@@ -680,10 +708,57 @@ export function createInvoice(
   state: AppState,
   input: CreateInvoiceInput,
 ): { state: AppState; invoice: Invoice; payment: Payment | null } {
-  const customer = state.parties.find((p) => p.id === input.customerId);
-  if (!customer) {
-    throw new Error('Please select a valid customer.');
+  let workingState = state;
+  let resolvedCustomerId = (input.customerId ?? '').trim();
+  let customer = resolvedCustomerId && !isWalkInCustomerId(resolvedCustomerId)
+    ? workingState.parties.find((p) => p.id === resolvedCustomerId) ?? null
+    : null;
+
+  let customerAccountNo = '';
+  let customerName = '';
+  let customerPhone = '';
+  let customerAddress = '';
+
+  if (customer) {
+    resolvedCustomerId = customer.id;
+    customerAccountNo = customer.accountNo;
+    customerName = customer.name;
+    customerPhone = customer.phone;
+    customerAddress = [customer.address, customer.city].filter(Boolean).join(', ');
+  } else {
+    const cleanWalkInName = (input.customerName ?? '').trim().slice(0, 160);
+    if (!cleanWalkInName) {
+      throw new Error('Please select a customer or enter a walk-in customer name.');
+    }
+    if (input.saveAsNewCustomer) {
+      const saved = saveParty(workingState, {
+        type: 'customer',
+        name: cleanWalkInName,
+        urduName: '',
+        phone: '',
+        address: '',
+        city: '',
+        accountNo: (input.customerAccountNo ?? '').trim(),
+        openingBalance: 0,
+        creditTermsDays: Math.max(0, Math.round(input.termsDays)),
+        actor: input.actor,
+      });
+      workingState = saved.state;
+      customer = saved.party;
+      resolvedCustomerId = customer.id;
+      customerAccountNo = customer.accountNo;
+      customerName = customer.name;
+      customerPhone = customer.phone;
+      customerAddress = [customer.address, customer.city].filter(Boolean).join(', ');
+    } else {
+      resolvedCustomerId = WALK_IN_CUSTOMER_ID;
+      customerAccountNo = (input.customerAccountNo ?? '').trim().slice(0, 40);
+      customerName = cleanWalkInName;
+      customerPhone = '';
+      customerAddress = '';
+    }
   }
+
   for (const row of input.items) {
     if (row.productName.trim() !== '' && (row.quantity <= 0 || row.rate < 0)) {
       throw new Error('Every line item must have a positive quantity and non-negative rate.');
@@ -695,7 +770,7 @@ export function createInvoice(
   }
 
   // Strictly block overselling tracked products
-  const stockErrors = validateStockForInvoice(state.products, items);
+  const stockErrors = validateStockForInvoice(workingState.products, items);
   if (stockErrors.length > 0) {
     const first = stockErrors[0];
     throw new Error(
@@ -710,7 +785,7 @@ export function createInvoice(
     totals.subTotal,
     totals.totalDiscount,
     input.accessMode ?? 'owner',
-    input.maxStaffDiscountPercent ?? state.company.maxStaffDiscountPercent,
+    input.maxStaffDiscountPercent ?? workingState.company.maxStaffDiscountPercent,
   );
   if (!discountCheck.ok) {
     throw new Error(discountCheck.error || 'Discount exceeds permitted role limit.');
@@ -723,18 +798,18 @@ export function createInvoice(
 
   const invoiceNo =
     input.invoiceNo?.trim() ||
-    getNextNumber('', state.invoices.map((i) => i.invoiceNo), 11);
+    getNextNumber('', workingState.invoices.map((i) => i.invoiceNo), 11);
   const dueDate = input.dueDate?.trim() || calculateDueDate(input.date, input.termsDays);
   const nowIso = new Date().toISOString();
 
   const invoice: Invoice = {
     id: createId('inv'),
     invoiceNo,
-    customerId: customer.id,
-    customerAccountNo: customer.accountNo,
-    customerName: customer.name,
-    customerPhone: customer.phone,
-    customerAddress: [customer.address, customer.city].filter(Boolean).join(', '),
+    customerId: resolvedCustomerId,
+    customerAccountNo,
+    customerName,
+    customerPhone,
+    customerAddress,
     date: input.date,
     termsDays: Math.max(0, Math.round(input.termsDays)),
     dueDate,
@@ -746,17 +821,17 @@ export function createInvoice(
     createdAt: nowIso,
   };
 
-  const products = adjustProductStock(state.products, items, -1);
+  const products = adjustProductStock(workingState.products, items, -1);
 
   let payment: Payment | null = null;
-  let nextPayments = state.payments;
+  let nextPayments = workingState.payments;
   if (cashReceived > 0) {
     payment = {
       id: createId('pay'),
-      voucherNo: getNextNumber('PAY-', state.payments.map((p) => p.voucherNo), 3001),
-      partyId: customer.id,
+      voucherNo: getNextNumber('PAY-', workingState.payments.map((p) => p.voucherNo), 3001),
+      partyId: resolvedCustomerId,
       partyType: 'customer',
-      partyName: customer.name,
+      partyName: customerName,
       date: input.date,
       amount: cashReceived,
       mode: input.paymentMode ?? 'Cash',
@@ -768,14 +843,14 @@ export function createInvoice(
       ...actorAttribution(input.actor),
       createdAt: nowIso,
     };
-    nextPayments = [payment, ...state.payments];
+    nextPayments = [payment, ...workingState.payments];
   }
 
   return {
     state: {
-      ...state,
+      ...workingState,
       products,
-      invoices: [invoice, ...state.invoices],
+      invoices: [invoice, ...workingState.invoices],
       payments: nextPayments,
     },
     invoice,
@@ -792,10 +867,23 @@ export function updateInvoice(
   if (!existing) {
     throw new Error('Invoice not found.');
   }
-  const customer = state.parties.find((p) => p.id === input.customerId);
-  if (!customer) {
-    throw new Error('Please select a valid customer.');
+  const requestedCustomerId = (input.customerId ?? existing.customerId).trim();
+  const customer = !isWalkInCustomerId(requestedCustomerId)
+    ? state.parties.find((p) => p.id === requestedCustomerId) ?? null
+    : null;
+
+  const resolvedCustomerId = customer ? customer.id : WALK_IN_CUSTOMER_ID;
+  const resolvedCustomerName =
+    (input.customerName !== undefined ? input.customerName.trim() : customer?.name ?? existing.customerName).slice(0, 160);
+  if (!resolvedCustomerName) {
+    throw new Error('Please select a customer or enter a walk-in customer name.');
   }
+  const resolvedAccountNo = (
+    input.customerAccountNo !== undefined
+      ? input.customerAccountNo.trim()
+      : customer?.accountNo ?? existing.customerAccountNo
+  ).slice(0, 40);
+
   const items = normalizeLineItems(input.items);
   if (items.length === 0) {
     throw new Error('Please add at least one line item with quantity greater than 0.');
@@ -815,11 +903,13 @@ export function updateInvoice(
   const updated: Invoice = {
     ...existing,
     invoiceNo: input.invoiceNo?.trim() || existing.invoiceNo,
-    customerId: customer.id,
-    customerAccountNo: customer.accountNo,
-    customerName: customer.name,
-    customerPhone: customer.phone,
-    customerAddress: [customer.address, customer.city].filter(Boolean).join(', '),
+    customerId: resolvedCustomerId,
+    customerAccountNo: resolvedAccountNo,
+    customerName: resolvedCustomerName,
+    customerPhone: customer ? customer.phone : existing.customerPhone,
+    customerAddress: customer
+      ? [customer.address, customer.city].filter(Boolean).join(', ')
+      : existing.customerAddress,
     date: input.date,
     termsDays: Math.max(0, Math.round(input.termsDays)),
     dueDate,
@@ -1041,7 +1131,7 @@ export function saveParty(state: AppState, input: PartyInput): { state: AppState
         ...p,
         accountNo: input.accountNo?.trim() || p.accountNo,
         type: input.type,
-        name: input.name.trim(),
+        name: sanitizeProductName(input.name),
         urduName: input.urduName.trim(),
         contactPerson: input.contactPerson?.trim() || '',
         phone: input.phone.trim(),

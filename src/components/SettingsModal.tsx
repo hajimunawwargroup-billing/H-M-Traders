@@ -40,6 +40,7 @@ import {
 import {
   isValidPin,
   normalizeMaxStaffDiscount,
+  verifyOwnerPin,
 } from '../utils/accessControl';
 import { isStaffRole } from '../utils/adminWhitelist';
 import { RolePill } from './ApprovalBadge';
@@ -65,6 +66,7 @@ interface SettingsModalProps {
   onSave: (company: CompanyProfile) => void;
   onRestoreValidatedBackup: (validated: Extract<ValidatedBackupResult, { ok: true }>) => Promise<void>;
   onWipeDemoData: () => Promise<void>;
+  onClearAllProducts?: () => void;
   onRequestReset?: () => void;
   onOpenQuickStartGuide: () => void;
   onToast: (message: string, tone?: 'success' | 'error') => void;
@@ -86,6 +88,7 @@ export function SettingsModal({
   onSave,
   onRestoreValidatedBackup,
   onWipeDemoData,
+  onClearAllProducts,
   onOpenQuickStartGuide,
   onToast,
 }: SettingsModalProps) {
@@ -114,6 +117,11 @@ export function SettingsModal({
   const [wipePassword, setWipePassword] = useState('');
   const [wipeConfirmText, setWipeConfirmText] = useState('');
   const [wipeBusy, setWipeBusy] = useState(false);
+
+  // Clear All Products protected confirmation (requires typing DELETE + 4-digit Owner PIN)
+  const [clearProductsOpen, setClearProductsOpen] = useState(false);
+  const [clearProductsText, setClearProductsText] = useState('');
+  const [clearProductsPin, setClearProductsPin] = useState('');
 
   const isCloudAdmin = Boolean(cloudUser && activeWorkspaceId && userProfile?.role === 'admin');
   const needsPasswordForReauth = hasPasswordProvider(cloudUser);
@@ -144,6 +152,9 @@ export function SettingsModal({
       setWipeStep('idle');
       setWipePassword('');
       setWipeConfirmText('');
+      setClearProductsOpen(false);
+      setClearProductsText('');
+      setClearProductsPin('');
     }
   }, [open, company]);
 
@@ -1095,6 +1106,107 @@ export function SettingsModal({
                   </div>
                 )}
               </div>
+
+              {/* Protected Clear All Products (moved out of Inventory toolbar for safety) */}
+              {onClearAllProducts && appState.products.length > 0 && (
+                <div className="space-y-3 rounded-md border border-amber-200 bg-amber-50/60 p-4 dark:border-amber-900/60 dark:bg-amber-950/30">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-amber-900 dark:text-amber-300">
+                    <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    Clear All Products ({appState.products.length} items)
+                  </div>
+                  <p className="text-xs text-amber-800/90 dark:text-amber-200/90">
+                    Removes all products from your inventory catalog. Requires typing{' '}
+                    <strong className="font-mono">DELETE</strong> and entering your 4-digit Owner PIN.
+                    Existing saved invoices keep their item names.
+                  </p>
+                  {!clearProductsOpen ? (
+                    <button
+                      type="button"
+                      data-testid="settings-open-clear-products-btn"
+                      onClick={() => {
+                        setClearProductsOpen(true);
+                        setClearProductsText('');
+                        setClearProductsPin('');
+                        setUploadError('');
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-amber-300 bg-white px-3.5 py-2 text-xs font-semibold text-amber-800 hover:bg-amber-100 dark:border-amber-800 dark:bg-slate-900 dark:text-amber-300"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      Clear All Products…
+                    </button>
+                  ) : (
+                    <div className="space-y-2.5 rounded-md border border-amber-300 bg-white p-3.5 dark:border-amber-800 dark:bg-slate-900">
+                      <div className="flex flex-wrap items-end gap-2">
+                        <div>
+                          <label
+                            htmlFor="clear-products-word"
+                            className="mb-1 block text-[11px] font-medium text-slate-700 dark:text-slate-300"
+                          >
+                            Type DELETE
+                          </label>
+                          <input
+                            id="clear-products-word"
+                            type="text"
+                            value={clearProductsText}
+                            onChange={(e) => setClearProductsText(e.target.value)}
+                            placeholder="DELETE"
+                            className="w-32 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs uppercase text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                          />
+                        </div>
+                        <div>
+                          <label
+                            htmlFor="clear-products-pin"
+                            className="mb-1 block text-[11px] font-medium text-slate-700 dark:text-slate-300"
+                          >
+                            Owner PIN
+                          </label>
+                          <input
+                            id="clear-products-pin"
+                            type="password"
+                            inputMode="numeric"
+                            maxLength={4}
+                            value={clearProductsPin}
+                            onChange={(e) =>
+                              setClearProductsPin(e.target.value.replace(/\D/g, '').slice(0, 4))
+                            }
+                            placeholder="4 digits"
+                            className="w-24 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs tracking-widest text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (clearProductsText.trim().toUpperCase() !== 'DELETE') {
+                              setUploadError('Type DELETE in uppercase to clear all products.');
+                              return;
+                            }
+                            if (!verifyOwnerPin(clearProductsPin, company.ownerPin)) {
+                              setUploadError('Incorrect Owner PIN.');
+                              return;
+                            }
+                            setUploadError('');
+                            setClearProductsOpen(false);
+                            setClearProductsText('');
+                            setClearProductsPin('');
+                            onClose();
+                            onClearAllProducts();
+                          }}
+                          className="rounded-md bg-red-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-800"
+                        >
+                          Confirm Clear Products
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setClearProductsOpen(false)}
+                          className="px-2 py-1.5 text-xs font-medium text-slate-600 hover:underline dark:text-slate-300"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Admin-Only Wipe Demo Data Tool */}
               <div

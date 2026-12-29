@@ -73,6 +73,7 @@ import {
   importProductsBatch,
   markChequeBounced,
   markChequeCleared,
+  quickUpdateProductRate,
   recordCheque,
   recordExpense,
   recordPayment,
@@ -222,6 +223,7 @@ export function App() {
   const [salesMode, setSalesMode] = useState<SalesSubView>('list');
   const [selectedInvoiceId, setSelectedInvoiceId] = useState<string | null>(null);
   const [invoiceInitialCustomerId, setInvoiceInitialCustomerId] = useState<string | null>(null);
+  const [prefillInvoiceProducts, setPrefillInvoiceProducts] = useState<Product[]>([]);
   const [inventoryLowFilterKey, setInventoryLowFilterKey] = useState(0);
   const [inventoryLowOnly, setInventoryLowOnly] = useState(false);
   const [showPurchaseForm, setShowPurchaseForm] = useState(false);
@@ -788,11 +790,42 @@ export function App() {
   const handleQuickNewInvoice = useCallback(() => {
     setSettingsOpen(false);
     setInvoiceInitialCustomerId(null);
+    setPrefillInvoiceProducts([]);
     setActiveView('sales');
     applyRoute('/sales');
     setSalesMode('new');
     setSelectedInvoiceId(null);
   }, [applyRoute]);
+
+  const handleCreateInvoiceFromSelected = useCallback(
+    (selectedProducts: Product[]) => {
+      if (selectedProducts.length === 0) return;
+      setSettingsOpen(false);
+      setInvoiceInitialCustomerId(null);
+      setPrefillInvoiceProducts(selectedProducts);
+      setActiveView('sales');
+      applyRoute('/sales');
+      setSalesMode('new');
+      setSelectedInvoiceId(null);
+    },
+    [applyRoute],
+  );
+
+  const handleQuickUpdateProductRate = useCallback(
+    (product: Product, nextRate: number) => {
+      if (!perms.canBulkUpdatePrices) return;
+      const { state: next, product: updated } = quickUpdateProductRate(
+        stateRef.current,
+        product.id,
+        nextRate,
+      );
+      if (updated) {
+        setState(next);
+        showToast(`Updated price for ${updated.name} → ${formatCurrency(updated.rate)}`);
+      }
+    },
+    [perms.canBulkUpdatePrices, showToast],
+  );
 
   const handleNewInvoiceForCustomer = useCallback(
     (customerId: string) => {
@@ -1608,9 +1641,8 @@ export function App() {
               if (perms.canDeleteRecords) handleDeleteSelectedProducts(selected);
             }}
             onBulkSetTrackQuantity={handleBulkSetTrackQuantity}
-            onClearAllProducts={() => {
-              if (perms.canDeleteRecords) handleClearAllProducts();
-            }}
+            onCreateInvoiceFromSelected={handleCreateInvoiceFromSelected}
+            onQuickUpdateProductRate={handleQuickUpdateProductRate}
             onRestockProduct={handleQuickNewPurchase}
             onRestockAllLowStock={(lowItems) => handleQuickNewPurchase(lowItems)}
           />
@@ -1621,6 +1653,7 @@ export function App() {
             mode={salesMode}
             selectedInvoiceId={selectedInvoiceId}
             initialCustomerId={invoiceInitialCustomerId}
+            initialProducts={prefillInvoiceProducts}
             accessMode={effectiveAccessMode}
             userRole={userProfile.role}
             company={scopedState.company}
@@ -1630,16 +1663,29 @@ export function App() {
             products={scopedState.products}
             onChangeMode={(mode, invoiceId = null) => {
               if (mode === 'edit' && !perms.canEditSavedInvoice) return;
-              if (mode !== 'new') setInvoiceInitialCustomerId(null);
+              if (mode !== 'new') {
+                setInvoiceInitialCustomerId(null);
+                setPrefillInvoiceProducts([]);
+              }
               setSalesMode(mode);
               setSelectedInvoiceId(invoiceId);
             }}
             onCreateInvoice={(input) => {
               setInvoiceInitialCustomerId(null);
+              setPrefillInvoiceProducts([]);
               void handleCreateInvoice(input);
             }}
             onUpdateInvoice={(invoiceId, input) => {
               if (perms.canEditSavedInvoice) handleUpdateInvoice(invoiceId, input);
+            }}
+            onUpdateCompanySignatures={(patch) => {
+              if (!perms.canOpenSettings) return;
+              setState((prev) =>
+                updateCompanyProfile(prev, {
+                  ...prev.company,
+                  ...patch,
+                }),
+              );
             }}
             onDeleteInvoice={(inv) => {
               if (perms.canDeleteRecords) handleDeleteInvoice(inv);
@@ -1847,6 +1893,9 @@ export function App() {
         }}
         onRestoreValidatedBackup={handleRestoreValidatedBackup}
         onWipeDemoData={handleWipeDemoData}
+        onClearAllProducts={() => {
+          if (perms.canDeleteRecords) handleClearAllProducts();
+        }}
         onOpenQuickStartGuide={() => {
           setSettingsOpen(false);
           setQuickStartOpen(true);

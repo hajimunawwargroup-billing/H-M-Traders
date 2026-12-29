@@ -3,6 +3,11 @@ import assert from 'node:assert/strict';
 import { numberToWords } from './numberToWords';
 import { buildStandaloneInvoiceSheetHtml } from './pdfExport';
 import {
+  clampInvoiceFontSize,
+  resolveInvoiceFontStack,
+} from './invoiceTypography';
+import { sanitizeProductName } from './wholesaleProduct';
+import {
   buildPartyLedger,
   calculateDiscountAmount,
   calculateDocumentTotals,
@@ -23,8 +28,11 @@ import {
   createPurchase,
   deleteInvoice,
   deletePurchase,
+  quickUpdateProductRate,
   recordPayment,
   saveProduct,
+  updateInvoice,
+  WALK_IN_CUSTOMER_ID,
 } from '../store/stateActions';
 
 test('numberToWords outputs Pakistani currency Title Case wording', () => {
@@ -332,4 +340,114 @@ test('saveProduct and dashboard metrics stay consistent', () => {
   assert.ok(metrics.lowStockProducts.some((p) => p.sku === 'TEST-1'));
   assert.ok(metrics.todaysSales > 0);
   assert.ok(metrics.pendingReceivables > 0);
+});
+
+test('sanitizeProductName strips stray quotes while preserving inch measurements', () => {
+  assert.equal(sanitizeProductName('"SONEX FIT P/lug Elbow +'), 'SONEX FIT P/lug Elbow +');
+  assert.equal(sanitizeProductName('  "HM Conduit 4"  '), 'HM Conduit 4"');
+  assert.equal(sanitizeProductName('PVC Elbow 1/2"'), 'PVC Elbow 1/2"');
+  assert.equal(sanitizeProductName('"Brass Tee"'), 'Brass Tee');
+  assert.equal(sanitizeProductName('“Pipe Socket”'), 'Pipe Socket');
+});
+
+test('walk-in invoices save cleanly without polluting Accounts Ledger, and saveAsNewCustomer creates profile', () => {
+  const initial = createSeedState(new Date('2026-12-29T10:00:00Z'));
+  const prod = initial.products[0];
+  const partiesBefore = initial.parties.length;
+
+  const metricsBefore = computeDashboardMetrics(initial, '2026-12-29');
+  const { state: afterWalkIn, invoice: walkInInv, payment: walkInPay } = createInvoice(initial, {
+    customerName: 'Cash Buyer Gujranwala',
+    customerAccountNo: 'Walk-in',
+    date: '2026-12-29',
+    termsDays: 0,
+    notes: '',
+    cashReceivedNow: prod.rate * 2,
+    paymentMode: 'Cash',
+    items: [
+      {
+        productId: prod.id,
+        productName: prod.name,
+        urduName: prod.urduName,
+        unit: prod.unit,
+        quantity: 2,
+        rate: prod.rate,
+        taxPercent: 0,
+        discount: 0,
+      },
+    ],
+  });
+
+  assert.equal(walkInInv.customerId, WALK_IN_CUSTOMER_ID);
+  assert.equal(walkInInv.customerName, 'Cash Buyer Gujranwala');
+  assert.equal(walkInInv.customerAccountNo, 'Walk-in');
+  assert.equal(afterWalkIn.parties.length, partiesBefore);
+  assert.ok(walkInPay && walkInPay.partyId === WALK_IN_CUSTOMER_ID);
+  const metrics = computeDashboardMetrics(afterWalkIn, '2026-12-29');
+  assert.equal(metrics.todaysSales, metricsBefore.todaysSales + walkInInv.total);
+
+  // Inline update on walk-in invoice works cleanly
+  const { state: afterInlineEdit, invoice: editedInv } = updateInvoice(afterWalkIn, walkInInv.id, {
+    customerId: WALK_IN_CUSTOMER_ID,
+    customerName: 'Cash Buyer Updated',
+    customerAccountNo: 'W-01',
+    date: '2026-12-29',
+    termsDays: 0,
+    notes: 'Updated inline',
+    items: [
+      {
+        ...walkInInv.items[0],
+        quantity: 3,
+      },
+    ],
+  });
+  assert.equal(editedInv.customerName, 'Cash Buyer Updated');
+  assert.equal(editedInv.customerAccountNo, 'W-01');
+  assert.equal(editedInv.total, prod.rate * 3);
+
+  // saveAsNewCustomer creates a party profile and links invoice
+  const { state: afterSaveParty, invoice: linkedInv } = createInvoice(afterInlineEdit, {
+    customerName: 'New Saved Shop',
+    date: '2026-12-29',
+    termsDays: 7,
+    saveAsNewCustomer: true,
+    notes: '',
+    items: [
+      {
+        productId: prod.id,
+        productName: prod.name,
+        urduName: prod.urduName,
+        unit: prod.unit,
+        quantity: 1,
+        rate: prod.rate,
+        taxPercent: 0,
+        discount: 0,
+      },
+    ],
+  });
+  assert.equal(afterSaveParty.parties.length, partiesBefore + 1);
+  assert.notEqual(linkedInv.customerId, WALK_IN_CUSTOMER_ID);
+});
+
+test('quickUpdateProductRate and invoiceTypography apply custom font size and family', () => {
+  const initial = createSeedState(new Date('2026-12-29T10:00:00Z'));
+  const target = initial.products[0];
+  const { state: updatedState, product: updatedProd } = quickUpdateProductRate(initial, target.id, 475);
+  assert.ok(updatedProd);
+  assert.equal(updatedProd.rate, 475);
+  assert.equal(updatedState.products.find((p) => p.id === target.id)?.rate, 475);
+
+  assert.equal(clampInvoiceFontSize(6), 8);
+  assert.equal(clampInvoiceFontSize(18), 13);
+  assert.equal(clampInvoiceFontSize(10.5), 10.5);
+  assert.ok(resolveInvoiceFontStack('arial').includes('Arial'));
+  assert.ok(resolveInvoiceFontStack('classic').includes('Times New Roman'));
+
+  const html = buildStandaloneInvoiceSheetHtml(
+    initial.invoices[0],
+    initial.company,
+    { fontSizePx: 11, fontFamily: 'classic' },
+  );
+  assert.ok(html.includes('font-size:11px'));
+  assert.ok(html.includes('Times New Roman'));
 });

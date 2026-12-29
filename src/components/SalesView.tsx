@@ -42,6 +42,7 @@ interface SalesViewProps {
   mode: SalesSubView;
   selectedInvoiceId: string | null;
   initialCustomerId?: string | null;
+  initialProducts?: Product[];
   accessMode?: AppAccessMode;
   userRole?: import('../types/models').UserRole;
   company: CompanyProfile;
@@ -52,6 +53,12 @@ interface SalesViewProps {
   onChangeMode: (mode: SalesSubView, invoiceId?: string | null) => void;
   onCreateInvoice: (input: CreateInvoiceInput) => void;
   onUpdateInvoice: (invoiceId: string, input: CreateInvoiceInput) => void;
+  onUpdateCompanySignatures?: (
+    patch: Pick<
+      CompanyProfile,
+      'preparedByName' | 'preparedByLabel' | 'approvedByName' | 'approvedByLabel'
+    >,
+  ) => void;
   onDeleteInvoice: (invoice: Invoice) => void;
   onOpenReturnModal: (invoice: Invoice) => void;
   onDeleteSalesReturn: (salesReturn: SalesReturn) => void;
@@ -65,6 +72,7 @@ export function SalesView({
   mode,
   selectedInvoiceId,
   initialCustomerId,
+  initialProducts,
   accessMode = 'owner',
   userRole,
   company,
@@ -75,6 +83,7 @@ export function SalesView({
   onChangeMode,
   onCreateInvoice,
   onUpdateInvoice,
+  onUpdateCompanySignatures,
   onDeleteInvoice,
   onOpenReturnModal,
   onDeleteSalesReturn,
@@ -134,9 +143,13 @@ export function SalesView({
 
   if (mode === 'new') {
     const nextNo = getNextNumber('', invoices.map((i) => i.invoiceNo), 11);
+    const prefillKey =
+      initialProducts && initialProducts.length > 0
+        ? `sel-${initialProducts.map((p) => p.id).join('-')}`
+        : (initialCustomerId ?? 'new-default');
     return (
       <InvoiceBuilder
-        key={initialCustomerId ?? 'new-default'}
+        key={prefillKey}
         company={company}
         customers={customers}
         products={products}
@@ -144,6 +157,7 @@ export function SalesView({
         nextInvoiceNo={nextNo}
         accessMode={accessMode}
         initialCustomerId={initialCustomerId}
+        initialProducts={initialProducts}
         onScanBillPhoto={onScanBillPhoto}
         onCancel={() => onChangeMode('list', null)}
         onSave={onCreateInvoice}
@@ -179,6 +193,8 @@ export function SalesView({
         accessMode={accessMode}
         onBack={() => onChangeMode('list', null)}
         onEditInvoice={(inv) => onChangeMode('edit', inv.id)}
+        onInlineSaveInvoice={onUpdateInvoice}
+        onUpdateCompanySignatures={onUpdateCompanySignatures}
         onRecordReturn={onOpenReturnModal}
         onEditCompany={onEditCompany}
         onDelete={onDeleteInvoice}

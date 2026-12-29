@@ -7,6 +7,11 @@ import {
   isLegacyLetterheadPath,
 } from '../store/seedData';
 import { formatFixedAmount, formatInvoiceDate } from './calculations';
+import {
+  loadInvoiceTypography,
+  resolveInvoiceFontStack,
+  type InvoiceTypographyPrefs,
+} from './invoiceTypography';
 import { numberToWords } from './numberToWords';
 
 function sanitizeFileSegment(raw: string): string {
@@ -249,7 +254,15 @@ function sanitizeImageSrc(rawUrl: string | undefined | null, fallback = ''): str
   return fallback;
 }
 
-export function buildStandaloneInvoiceSheetHtml(invoice: Invoice, company: CompanyProfile): string {
+export function buildStandaloneInvoiceSheetHtml(
+  invoice: Invoice,
+  company: CompanyProfile,
+  typography?: InvoiceTypographyPrefs,
+): string {
+  const effectiveTypography = typography ?? loadInvoiceTypography();
+  const baseFontPx = effectiveTypography.fontSizePx;
+  const headerFontPx = Math.max(7.5, Math.round((baseFontPx - 0.3) * 10) / 10);
+  const fontStack = resolveInvoiceFontStack(effectiveTypography.fontFamily);
   const safeLogoSrc = sanitizeImageSrc(company.logoDataUrl, DEFAULT_LOGO_PATH);
   const rawLetterhead = isLegacyLetterheadPath(company.letterheadDataUrl)
     ? DEFAULT_LETTERHEAD_PATH
@@ -281,17 +294,17 @@ export function buildStandaloneInvoiceSheetHtml(invoice: Invoice, company: Compa
       const rowBg = idx % 2 === 1 ? 'background:#f8fafc;' : 'background:#ffffff;';
       return `
         <tr style="${rowBg}break-inside:avoid;page-break-inside:avoid;">
-          <td style="border:1px solid #94a3b8;padding:3.2px 5px;text-align:center;font-size:9.8px;line-height:1.2;white-space:nowrap;font-variant-numeric:tabular-nums;vertical-align:middle;">${idx + 1}</td>
-          <td style="border:1px solid #94a3b8;padding:3.2px 5px;text-align:left;font-size:9.8px;line-height:1.2;vertical-align:middle;">
+          <td style="border:1px solid #94a3b8;padding:3.2px 5px;text-align:center;font-size:${baseFontPx}px;line-height:1.2;white-space:nowrap;font-variant-numeric:tabular-nums;vertical-align:middle;">${idx + 1}</td>
+          <td style="border:1px solid #94a3b8;padding:3.2px 5px;text-align:left;font-size:${baseFontPx}px;line-height:1.2;vertical-align:middle;">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0;">
               <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(item.productName)}</span>${showUrdu ? `<span dir="rtl" lang="ur" style="direction:rtl;unicode-bidi:isolate;font-family:'Noto Sans Arabic',sans-serif;line-height:1.2;white-space:nowrap;flex-shrink:0;">${escapeHtml(item.urduName)}</span>` : ''}
             </div>
           </td>
-          <td style="border:1px solid #94a3b8;padding:3.2px 5px;text-align:right;font-size:9.8px;line-height:1.2;white-space:nowrap;font-variant-numeric:tabular-nums;vertical-align:middle;">${Number(item.quantity) || 0}${item.unit ? ` <span style="font-size:8px;color:#64748b;font-weight:400;">${escapeHtml(item.unit)}</span>` : ''}</td>
-          <td style="border:1px solid #94a3b8;padding:3.2px 5px;text-align:right;font-size:9.8px;line-height:1.2;white-space:nowrap;font-variant-numeric:tabular-nums;vertical-align:middle;">${Number(item.rate || 0).toFixed(2)}</td>
-          <td style="border:1px solid #94a3b8;padding:3.2px 5px;text-align:right;font-size:9.8px;line-height:1.2;white-space:nowrap;font-variant-numeric:tabular-nums;vertical-align:middle;">${Number(item.discountPercent) || 0}%</td>
-          <td style="border:1px solid #94a3b8;padding:3.2px 5px;text-align:right;font-size:9.8px;line-height:1.2;white-space:nowrap;font-variant-numeric:tabular-nums;vertical-align:middle;">${formatFixedAmount(item.discount)}</td>
-          <td style="border:1px solid #94a3b8;padding:3.2px 5px;text-align:right;font-size:9.8px;line-height:1.2;font-weight:700;white-space:nowrap;font-variant-numeric:tabular-nums;vertical-align:middle;">${formatFixedAmount(item.amount)}</td>
+          <td style="border:1px solid #94a3b8;padding:3.2px 5px;text-align:right;font-size:${baseFontPx}px;line-height:1.2;white-space:nowrap;font-variant-numeric:tabular-nums;vertical-align:middle;">${Number(item.quantity) || 0}${item.unit ? ` <span style="font-size:8px;color:#64748b;font-weight:400;">${escapeHtml(item.unit)}</span>` : ''}</td>
+          <td style="border:1px solid #94a3b8;padding:3.2px 5px;text-align:right;font-size:${baseFontPx}px;line-height:1.2;white-space:nowrap;font-variant-numeric:tabular-nums;vertical-align:middle;">${Number(item.rate || 0).toFixed(2)}</td>
+          <td style="border:1px solid #94a3b8;padding:3.2px 5px;text-align:right;font-size:${baseFontPx}px;line-height:1.2;white-space:nowrap;font-variant-numeric:tabular-nums;vertical-align:middle;">${Number(item.discountPercent) || 0}%</td>
+          <td style="border:1px solid #94a3b8;padding:3.2px 5px;text-align:right;font-size:${baseFontPx}px;line-height:1.2;white-space:nowrap;font-variant-numeric:tabular-nums;vertical-align:middle;">${formatFixedAmount(item.discount)}</td>
+          <td style="border:1px solid #94a3b8;padding:3.2px 5px;text-align:right;font-size:${baseFontPx}px;line-height:1.2;font-weight:700;white-space:nowrap;font-variant-numeric:tabular-nums;vertical-align:middle;">${formatFixedAmount(item.amount)}</td>
         </tr>`;
     })
     .join('');
@@ -302,7 +315,7 @@ export function buildStandaloneInvoiceSheetHtml(invoice: Invoice, company: Compa
   const approvedLabel = (company.approvedByLabel || 'APPROVED BY (CEO)').toUpperCase();
 
   return `
-    <div style="width:733px;box-sizing:border-box;overflow:visible;background:#fff;color:#111827;padding:0;display:flex;flex-direction:column;font-family:'Public Sans','Noto Sans Arabic',system-ui,sans-serif;-webkit-print-color-adjust:exact;print-color-adjust:exact;">
+    <div style="width:733px;box-sizing:border-box;overflow:visible;background:#fff;color:#111827;padding:0;display:flex;flex-direction:column;font-family:${escapeHtml(fontStack)};-webkit-print-color-adjust:exact;print-color-adjust:exact;">
       ${headerHtml}
       <div style="margin-bottom:5px;padding:4px 8px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:3px;display:flex;justify-content:space-between;align-items:center;gap:8px;box-sizing:border-box;">
         <div style="min-width:0;flex:0 0 54%;padding-right:8px;box-sizing:border-box;">
@@ -324,7 +337,7 @@ export function buildStandaloneInvoiceSheetHtml(invoice: Invoice, company: Compa
         </div>
       </div>
 
-      <table style="width:100%;border-collapse:collapse;table-layout:fixed;font-size:9.8px;line-height:1.2;color:#111827;">
+      <table style="width:100%;border-collapse:collapse;table-layout:fixed;font-size:${baseFontPx}px;line-height:1.2;color:#111827;">
         <colgroup>
           <col style="width:5.5%;" />
           <col style="width:47.5%;" />
@@ -336,13 +349,13 @@ export function buildStandaloneInvoiceSheetHtml(invoice: Invoice, company: Compa
         </colgroup>
         <thead style="display:table-header-group;">
           <tr style="background:#1e293b;color:#ffffff;">
-            <th style="border:1px solid #94a3b8;padding:3.6px 5px;text-align:center;font-size:9.5px;font-weight:700;white-space:nowrap;color:#ffffff;background:#1e293b;">SrNo</th>
-            <th style="border:1px solid #94a3b8;padding:3.6px 5px;text-align:left;font-size:9.5px;font-weight:700;white-space:nowrap;color:#ffffff;background:#1e293b;">Product Name</th>
-            <th style="border:1px solid #94a3b8;padding:3.6px 5px;text-align:right;font-size:9.5px;font-weight:700;white-space:nowrap;color:#ffffff;background:#1e293b;">Quantity</th>
-            <th style="border:1px solid #94a3b8;padding:3.6px 5px;text-align:right;font-size:9.5px;font-weight:700;white-space:nowrap;color:#ffffff;background:#1e293b;">Rate</th>
-            <th style="border:1px solid #94a3b8;padding:3.6px 5px;text-align:right;font-size:9.5px;font-weight:700;white-space:nowrap;color:#ffffff;background:#1e293b;">Dis %</th>
-            <th style="border:1px solid #94a3b8;padding:3.6px 5px;text-align:right;font-size:9.5px;font-weight:700;white-space:nowrap;color:#ffffff;background:#1e293b;">Discount</th>
-            <th style="border:1px solid #94a3b8;padding:3.6px 5px;text-align:right;font-size:9.5px;font-weight:700;white-space:nowrap;color:#ffffff;background:#1e293b;">Amount</th>
+            <th style="border:1px solid #94a3b8;padding:3.6px 5px;text-align:center;font-size:${headerFontPx}px;font-weight:700;white-space:nowrap;color:#ffffff;background:#1e293b;">SrNo</th>
+            <th style="border:1px solid #94a3b8;padding:3.6px 5px;text-align:left;font-size:${headerFontPx}px;font-weight:700;white-space:nowrap;color:#ffffff;background:#1e293b;">Product Name</th>
+            <th style="border:1px solid #94a3b8;padding:3.6px 5px;text-align:right;font-size:${headerFontPx}px;font-weight:700;white-space:nowrap;color:#ffffff;background:#1e293b;">Quantity</th>
+            <th style="border:1px solid #94a3b8;padding:3.6px 5px;text-align:right;font-size:${headerFontPx}px;font-weight:700;white-space:nowrap;color:#ffffff;background:#1e293b;">Rate</th>
+            <th style="border:1px solid #94a3b8;padding:3.6px 5px;text-align:right;font-size:${headerFontPx}px;font-weight:700;white-space:nowrap;color:#ffffff;background:#1e293b;">Dis %</th>
+            <th style="border:1px solid #94a3b8;padding:3.6px 5px;text-align:right;font-size:${headerFontPx}px;font-weight:700;white-space:nowrap;color:#ffffff;background:#1e293b;">Discount</th>
+            <th style="border:1px solid #94a3b8;padding:3.6px 5px;text-align:right;font-size:${headerFontPx}px;font-weight:700;white-space:nowrap;color:#ffffff;background:#1e293b;">Amount</th>
           </tr>
         </thead>
         <tbody>${rowsHtml}</tbody>

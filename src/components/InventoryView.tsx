@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Download,
+  FilePlus2,
   FileSpreadsheet,
   PackagePlus,
   Pencil,
@@ -23,7 +24,7 @@ import { containsUrdu, formatCurrency, getStockStatus } from '../utils/calculati
 import { buildLowStockSummary } from '../utils/lowStockAlerts';
 import { buildProductsCsv, triggerFileDownload } from '../utils/exportBackup';
 import { buildInventoryWorkbook, downloadWorkbook } from '../utils/excelExport';
-import { isQuantityTracked } from '../utils/wholesaleProduct';
+import { isQuantityTracked, sanitizeProductName } from '../utils/wholesaleProduct';
 import { UrduText } from './UrduText';
 import { ApprovalBadge, RolePill } from './ApprovalBadge';
 
@@ -40,7 +41,9 @@ interface InventoryViewProps {
   onDeleteProduct: (product: Product) => void;
   onDeleteSelectedProducts: (products: Product[]) => void;
   onBulkSetTrackQuantity: (products: Product[], trackQuantity: boolean) => void;
-  onClearAllProducts: () => void;
+  onCreateInvoiceFromSelected?: (products: Product[]) => void;
+  onQuickUpdateProductRate?: (product: Product, nextRate: number) => void;
+  onClearAllProducts?: () => void;
   onRestockProduct: (product: Product) => void;
   onRestockAllLowStock: (products: Product[]) => void;
 }
@@ -60,7 +63,8 @@ export function InventoryView({
   onDeleteProduct,
   onDeleteSelectedProducts,
   onBulkSetTrackQuantity,
-  onClearAllProducts,
+  onCreateInvoiceFromSelected,
+  onQuickUpdateProductRate,
   onRestockProduct,
   onRestockAllLowStock,
 }: InventoryViewProps) {
@@ -72,6 +76,8 @@ export function InventoryView({
   const [staffFilter, setStaffFilter] = useState('all');
   const [showAllAlerts, setShowAllAlerts] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [editingRateId, setEditingRateId] = useState<string | null>(null);
+  const [editingRateValue, setEditingRateValue] = useState('');
   const selectAllRef = useRef<HTMLInputElement>(null);
 
   const availableCategories = useMemo(() => {
@@ -516,21 +522,11 @@ export function InventoryView({
               </button>
             </div>
           )}
-          {perms.canDeleteRecords && products.length > 0 && (
-            <button
-              type="button"
-              onClick={onClearAllProducts}
-              className="inline-flex items-center justify-center gap-1.5 rounded-md border border-red-200 bg-white px-3 py-2 text-xs font-medium text-red-700 hover:border-red-300 hover:bg-red-50 dark:border-red-900/70 dark:bg-slate-900 dark:text-red-400 dark:hover:bg-red-950/50 whitespace-nowrap"
-            >
-              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-              Clear All Products
-            </button>
-          )}
         </div>
       </div>
 
-      {/* Owner-only Bulk Selection Bar */}
-      {perms.canDeleteRecords && selectedProducts.length > 0 && (
+      {/* Bulk Selection Bar (Create Invoice available to all roles; Track/Delete Admin-only) */}
+      {selectedProducts.length > 0 && (
         <div
           role="region"
           aria-label="Bulk product actions"
@@ -542,22 +538,40 @@ export function InventoryView({
             {selectedProducts.length === 1 ? 'product' : 'products'} selected
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              data-testid="bulk-track-selected-on"
-              onClick={() => onBulkSetTrackQuantity(selectedProducts, true)}
-              className="rounded-md border border-emerald-300 bg-white px-3 py-1.5 text-xs font-medium text-emerald-800 hover:bg-emerald-50 dark:border-emerald-800 dark:bg-slate-900 dark:text-emerald-300 dark:hover:bg-emerald-950/50 whitespace-nowrap"
-            >
-              Track Qty: On
-            </button>
-            <button
-              type="button"
-              data-testid="bulk-track-selected-off"
-              onClick={() => onBulkSetTrackQuantity(selectedProducts, false)}
-              className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap"
-            >
-              Track Qty: Off
-            </button>
+            {onCreateInvoiceFromSelected && (
+              <button
+                type="button"
+                data-testid="inventory-create-invoice-selected"
+                onClick={() => {
+                  onCreateInvoiceFromSelected(selectedProducts);
+                  setSelectedIds(new Set());
+                }}
+                className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 whitespace-nowrap"
+              >
+                <FilePlus2 className="h-3.5 w-3.5" aria-hidden="true" />
+                Create Invoice ({selectedProducts.length} selected)
+              </button>
+            )}
+            {perms.canDeleteRecords && (
+              <>
+                <button
+                  type="button"
+                  data-testid="bulk-track-selected-on"
+                  onClick={() => onBulkSetTrackQuantity(selectedProducts, true)}
+                  className="rounded-md border border-emerald-300 bg-white px-3 py-1.5 text-xs font-medium text-emerald-800 hover:bg-emerald-50 dark:border-emerald-800 dark:bg-slate-900 dark:text-emerald-300 dark:hover:bg-emerald-950/50 whitespace-nowrap"
+                >
+                  Track Qty: On
+                </button>
+                <button
+                  type="button"
+                  data-testid="bulk-track-selected-off"
+                  onClick={() => onBulkSetTrackQuantity(selectedProducts, false)}
+                  className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap"
+                >
+                  Track Qty: Off
+                </button>
+              </>
+            )}
             <button
               type="button"
               onClick={() => setSelectedIds(new Set())}
@@ -565,14 +579,16 @@ export function InventoryView({
             >
               Clear Selection
             </button>
-            <button
-              type="button"
-              onClick={() => onDeleteSelectedProducts(selectedProducts)}
-              className="inline-flex items-center gap-1.5 rounded-md bg-red-700 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-red-800 dark:bg-red-600 dark:hover:bg-red-500 whitespace-nowrap"
-            >
-              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-              Delete Selected ({selectedProducts.length})
-            </button>
+            {perms.canDeleteRecords && (
+              <button
+                type="button"
+                onClick={() => onDeleteSelectedProducts(selectedProducts)}
+                className="inline-flex items-center gap-1.5 rounded-md bg-red-700 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-red-800 dark:bg-red-600 dark:hover:bg-red-500 whitespace-nowrap"
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                Delete Selected ({selectedProducts.length})
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -606,18 +622,16 @@ export function InventoryView({
           <table className="w-full min-w-[840px] border-collapse text-left text-sm">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-600 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-400">
-                {perms.canDeleteRecords && (
-                  <th className="w-10 px-4 py-3">
-                    <input
-                      ref={selectAllRef}
-                      type="checkbox"
-                      aria-label="Select all visible products"
-                      checked={allVisibleSelected}
-                      onChange={toggleSelectAllVisible}
-                      className="h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600 dark:border-slate-600 dark:bg-slate-900"
-                    />
-                  </th>
-                )}
+                <th className="w-10 px-4 py-3">
+                  <input
+                    ref={selectAllRef}
+                    type="checkbox"
+                    aria-label="Select all visible products"
+                    checked={allVisibleSelected}
+                    onChange={toggleSelectAllVisible}
+                    className="h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600 dark:border-slate-600 dark:bg-slate-900"
+                  />
+                </th>
                 <th className="px-4 py-3 font-medium">Product Code</th>
                 <th className="px-4 py-3 font-medium">Product Name</th>
                 <th className="px-4 py-3 font-medium">Category</th>
@@ -642,17 +656,15 @@ export function InventoryView({
                         : 'hover:bg-slate-50/70 dark:hover:bg-slate-800/50'
                     }`}
                   >
-                    {perms.canDeleteRecords && (
-                      <td className="w-10 px-4 py-3">
-                        <input
-                          type="checkbox"
-                          aria-label={`Select ${product.name}`}
-                          checked={isSelected}
-                          onChange={() => toggleSelectOne(product.id)}
-                          className="h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600 dark:border-slate-600 dark:bg-slate-900"
-                        />
-                      </td>
-                    )}
+                    <td className="w-10 px-4 py-3">
+                      <input
+                        type="checkbox"
+                        aria-label={`Select ${sanitizeProductName(product.name)}`}
+                        checked={isSelected}
+                        onChange={() => toggleSelectOne(product.id)}
+                        className="h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600 dark:border-slate-600 dark:bg-slate-900"
+                      />
+                    </td>
                     <td className="px-4 py-3 whitespace-nowrap">
                       <span className="inline-block rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-xs font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
                         {displayCode || '—'}
@@ -675,7 +687,7 @@ export function InventoryView({
                                 containsUrdu(product.name) ? 'font-urdu' : ''
                               }`}
                             >
-                              {product.name}
+                              {sanitizeProductName(product.name)}
                             </span>
                             {product.brand && (
                               <span className="inline-block shrink-0 rounded border border-blue-200 bg-blue-50/80 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-blue-800 dark:border-blue-800/80 dark:bg-blue-950/60 dark:text-blue-300">
@@ -723,7 +735,49 @@ export function InventoryView({
                       {isQuantityTracked(product) ? product.lowStockThreshold : '—'}
                     </td>
                     <td className="px-4 py-3 text-right font-mono font-medium text-slate-900 tabular-nums whitespace-nowrap dark:text-slate-100">
-                      <div>{formatCurrency(product.rate)}</div>
+                      {editingRateId === product.id && perms.canBulkUpdatePrices && onQuickUpdateProductRate ? (
+                        <input
+                          type="number"
+                          min="0"
+                          step="any"
+                          autoFocus
+                          aria-label={`Edit unit price for ${sanitizeProductName(product.name)}`}
+                          value={editingRateValue}
+                          onChange={(e) => setEditingRateValue(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              onQuickUpdateProductRate(product, Math.max(0, Number(editingRateValue) || 0));
+                              setEditingRateId(null);
+                            } else if (e.key === 'Escape') {
+                              setEditingRateId(null);
+                            }
+                          }}
+                          onBlur={() => {
+                            onQuickUpdateProductRate(product, Math.max(0, Number(editingRateValue) || 0));
+                            setEditingRateId(null);
+                          }}
+                          className="w-24 rounded border border-blue-500 bg-white px-2 py-0.5 text-right font-mono text-xs text-slate-900 focus:outline-none dark:bg-slate-950 dark:text-slate-100"
+                        />
+                      ) : perms.canBulkUpdatePrices && onQuickUpdateProductRate ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingRateId(product.id);
+                            setEditingRateValue(String(product.rate));
+                          }}
+                          title="Click to edit Unit Price inline (Enter to save)"
+                          className={`rounded px-1.5 py-0.5 text-right transition-colors hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-blue-950/50 dark:hover:text-blue-300 ${
+                            product.rate <= 0
+                              ? 'border border-dashed border-amber-400 bg-amber-50/70 text-amber-800 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-300'
+                              : ''
+                          }`}
+                        >
+                          {formatCurrency(product.rate)}
+                        </button>
+                      ) : (
+                        <div>{formatCurrency(product.rate)}</div>
+                      )}
                       {perms.canViewCostPrice && (
                         <div className="text-[11px] font-normal text-slate-500 dark:text-slate-400">
                           Cost {formatCurrency(product.costPrice)}

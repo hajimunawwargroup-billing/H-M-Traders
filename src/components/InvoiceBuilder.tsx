@@ -2,6 +2,7 @@ import { useMemo, useRef, useState } from 'react';
 import { ArrowLeft, History, Plus, ScanLine, Trash2 } from 'lucide-react';
 import type { AppAccessMode, CompanyProfile, Invoice, Party, PaymentMode, Product } from '../types/models';
 import {
+  isWalkInCustomerId,
   validateStockForInvoice,
   type CreateInvoiceInput,
   type LineItemDraft,
@@ -40,6 +41,7 @@ interface InvoiceBuilderProps {
   nextInvoiceNo: string;
   accessMode?: AppAccessMode;
   initialCustomerId?: string | null;
+  initialProducts?: Product[];
   editingInvoice?: Invoice | null;
   onScanBillPhoto?: () => void;
   onCancel: () => void;
@@ -70,6 +72,7 @@ export function InvoiceBuilder({
   nextInvoiceNo,
   accessMode = 'owner',
   initialCustomerId,
+  initialProducts,
   editingInvoice,
   onScanBillPhoto,
   onCancel,
@@ -77,26 +80,57 @@ export function InvoiceBuilder({
 }: InvoiceBuilderProps) {
   const isEditing = Boolean(editingInvoice);
   const today = getTodayIso();
-  const initialCustomer =
-    customers.find((c) => c.id === (editingInvoice?.customerId ?? initialCustomerId)) ??
-    customers[0] ??
-    null;
+  const initialSavedCustomer =
+    editingInvoice && !isWalkInCustomerId(editingInvoice.customerId)
+      ? customers.find((c) => c.id === editingInvoice.customerId) ?? null
+      : initialCustomerId
+        ? customers.find((c) => c.id === initialCustomerId) ?? null
+        : null;
 
   const [invoiceNo, setInvoiceNo] = useState(editingInvoice?.invoiceNo ?? nextInvoiceNo);
-  const [customerId, setCustomerId] = useState(initialCustomer?.id ?? '');
+  const [customerId, setCustomerId] = useState(initialSavedCustomer?.id ?? '');
+  const [customerInput, setCustomerInput] = useState(
+    editingInvoice?.customerName ?? initialSavedCustomer?.name ?? '',
+  );
+  const [walkInAccountNo, setWalkInAccountNo] = useState(
+    editingInvoice && isWalkInCustomerId(editingInvoice.customerId)
+      ? editingInvoice.customerAccountNo
+      : '',
+  );
+  const [saveAsNewCustomer, setSaveAsNewCustomer] = useState(false);
+  const [customerDropdownOpen, setCustomerDropdownOpen] = useState(false);
   const [date, setDate] = useState(editingInvoice?.date ?? today);
   const [termsDays, setTermsDays] = useState(
     String(
       editingInvoice?.termsDays ??
-        initialCustomer?.creditTermsDays ??
+        initialSavedCustomer?.creditTermsDays ??
         company.defaultTermsDays,
     ),
   );
-  const [rows, setRows] = useState<(LineItemDraft & { id: string })[]>(() =>
-    editingInvoice && editingInvoice.items.length > 0
-      ? editingInvoice.items.map((item) => ({ ...item }))
-      : [createEmptyRow()],
-  );
+  const [rows, setRows] = useState<(LineItemDraft & { id: string })[]>(() => {
+    if (editingInvoice && editingInvoice.items.length > 0) {
+      return editingInvoice.items.map((item) => ({ ...item }));
+    }
+    if (initialProducts && initialProducts.length > 0) {
+      return initialProducts.map((product) => {
+        const resolved = resolveSaleLineDefaults(product, 1);
+        return {
+          id: createId('row'),
+          productId: product.id,
+          productName: product.name,
+          urduName: product.urduName,
+          unit: product.unit || 'Pcs',
+          quantity: 1,
+          rate: resolved.rate,
+          taxPercent: 0,
+          discountPercent: resolved.discountPercent,
+          discount: resolved.discount,
+          kgPerPcs: sanitizeKgPerPcs(product.kgPerPcs),
+        };
+      });
+    }
+    return [createEmptyRow()];
+  });
   const [notes, setNotes] = useState(editingInvoice?.notes ?? '');
   const [cashReceivedInput, setCashReceivedInput] = useState('');
   const [paymentMode, setPaymentMode] = useState<PaymentMode>('Cash');
@@ -110,6 +144,20 @@ export function InvoiceBuilder({
   const totals = useMemo(() => calculateDocumentTotals(rows), [rows]);
   const totalInWords = useMemo(() => numberToWords(totals.total), [totals.total]);
   const selectedCustomer = customers.find((c) => c.id === customerId);
+  const filteredCustomers = useMemo(() => {
+    const q = customerInput.trim().toLowerCase();
+    if (!q) return customers.slice(0, 25);
+    return customers
+      .filter(
+        (c) =>
+          c.name.toLowerCase().includes(q) ||
+          c.urduName.toLowerCase().includes(q) ||
+          (c.accountNo || '').toLowerCase().includes(q) ||
+          (c.phone || '').toLowerCase().includes(q),
+      )
+      .slice(0, 25);
+  }, [customers, customerInput]);
+  const isWalkInMode = !selectedCustomer && customerInput.trim().length > 0;
   const maxStaffDiscount = normalizeMaxStaffDiscount(company.maxStaffDiscountPercent);
   const discountValidation = useMemo(
     () =>
@@ -140,11 +188,22 @@ export function InvoiceBuilder({
     [rows, customerLastRates],
   );
 
-  const handleCustomerChange = (nextCustomerId: string) => {
-    setCustomerId(nextCustomerId);
-    const nextCustomer = customers.find((c) => c.id === nextCustomerId);
-    if (nextCustomer && nextCustomer.creditTermsDays !== undefined) {
+  const handleSelectSavedCustomer = (nextCustomer: Party) => {
+    setCustomerId(nextCustomer.id);
+    setCustomerInput(nextCustomer.name);
+    setWalkInAccountNo('');
+    setSaveAsNewCustomer(false);
+    setCustomerDropdownOpen(false);
+    if (nextCustomer.creditTermsDays !== undefined) {
       setTermsDays(String(nextCustomer.creditTermsDays));
+    }
+  };
+
+  const handleCustomerInputChange = (val: string) => {
+    setCustomerInput(val);
+    setCustomerDropdownOpen(true);
+    if (selectedCustomer && selectedCustomer.name !== val) {
+      setCustomerId('');
     }
   };
 
@@ -222,8 +281,9 @@ export function InvoiceBuilder({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!customerId) {
-      setError('Please select a customer before saving.');
+    const typedCustomerName = customerInput.trim();
+    if (!customerId && !typedCustomerName) {
+      setError('Please select a customer or enter a walk-in customer name.');
       return;
     }
     const enteredRows = rows.filter((r) => r.productName.trim() !== '');
@@ -270,7 +330,14 @@ export function InvoiceBuilder({
     setError('');
     onSave({
       invoiceNo,
-      customerId,
+      ...(selectedCustomer
+        ? { customerId: selectedCustomer.id }
+        : {
+            customerId: 'walk-in',
+            customerName: typedCustomerName,
+            customerAccountNo: walkInAccountNo.trim(),
+            saveAsNewCustomer: !isEditing && saveAsNewCustomer,
+          }),
       date,
       termsDays: numericTerms,
       dueDate,
@@ -350,27 +417,84 @@ export function InvoiceBuilder({
       {/* Invoice Metadata */}
       <section className="rounded-lg border border-slate-200 bg-white p-5 sm:p-6 dark:border-slate-800 dark:bg-slate-900">
         <div className="grid grid-cols-1 gap-4 md:grid-cols-12">
-          <div className="md:col-span-5">
+          <div className="relative md:col-span-5">
             <label
               htmlFor="inv-customer"
-              className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-slate-300"
+              className="mb-1.5 flex items-center justify-between text-xs font-medium text-slate-700 dark:text-slate-300"
             >
-              Customer
+              <span>Customer / Walk-in Name</span>
+              {isWalkInMode && (
+                <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-950/70 dark:text-amber-300">
+                  Walk-in / Cash
+                </span>
+              )}
             </label>
-            <select
+            <input
               id="inv-customer"
-              value={customerId}
-              onChange={(e) => handleCustomerChange(e.target.value)}
-              className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700/15 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-500 dark:focus:ring-blue-500/20"
-            >
-              <option value="">Select customer...</option>
-              {customers.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name} {c.accountNo ? `(Acc #${c.accountNo})` : ''}
-                </option>
-              ))}
-            </select>
-            {selectedCustomer && (
+              type="text"
+              autoComplete="off"
+              data-testid="invoice-customer-combobox"
+              value={customerInput}
+              onFocus={() => setCustomerDropdownOpen(true)}
+              onBlur={() => {
+                window.setTimeout(() => setCustomerDropdownOpen(false), 160);
+              }}
+              onChange={(e) => handleCustomerInputChange(e.target.value)}
+              placeholder="Search saved customer or type Walk-in name..."
+              className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700/15 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-blue-500 dark:focus:ring-blue-500/20"
+            />
+            {customerDropdownOpen && (filteredCustomers.length > 0 || customerInput.trim()) && (
+              <div
+                role="listbox"
+                aria-label="Saved customers"
+                className="absolute z-30 mt-1 max-h-56 w-full overflow-y-auto rounded-md border border-slate-200 bg-white shadow-lg dark:border-slate-700 dark:bg-slate-900"
+              >
+                {filteredCustomers.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    role="option"
+                    aria-selected={customerId === c.id}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      handleSelectSavedCustomer(c);
+                    }}
+                    className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors hover:bg-blue-50 dark:hover:bg-slate-800 ${
+                      customerId === c.id
+                        ? 'bg-blue-50 font-semibold text-blue-900 dark:bg-blue-950/60 dark:text-blue-200'
+                        : 'text-slate-800 dark:text-slate-200'
+                    }`}
+                  >
+                    <span className="truncate">
+                      {c.name}
+                      {c.phone ? (
+                        <span className="ml-1.5 font-normal text-slate-500">{c.phone}</span>
+                      ) : null}
+                    </span>
+                    {c.accountNo && (
+                      <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                        #{c.accountNo}
+                      </span>
+                    )}
+                  </button>
+                ))}
+                {!selectedCustomer && customerInput.trim() && (
+                  <button
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      setCustomerId('');
+                      setCustomerDropdownOpen(false);
+                    }}
+                    className="w-full border-t border-slate-100 bg-amber-50/70 px-3 py-2 text-left text-xs font-medium text-amber-900 hover:bg-amber-100/70 dark:border-slate-800 dark:bg-amber-950/40 dark:text-amber-200"
+                  >
+                    Use walk-in name: <strong>&ldquo;{customerInput.trim()}&rdquo;</strong>
+                  </button>
+                )}
+              </div>
+            )}
+
+            {selectedCustomer ? (
               <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
                 Account No:{' '}
                 <span className="font-mono font-medium text-slate-700 dark:text-slate-200">
@@ -384,7 +508,34 @@ export function InvoiceBuilder({
                   </span>
                 )}
               </p>
-            )}
+            ) : isWalkInMode ? (
+              <div className="mt-2 flex flex-wrap items-center gap-3 text-xs">
+                <div className="flex items-center gap-1.5">
+                  <label htmlFor="inv-walkin-acc" className="text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                    Account No:
+                  </label>
+                  <input
+                    id="inv-walkin-acc"
+                    type="text"
+                    value={walkInAccountNo}
+                    onChange={(e) => setWalkInAccountNo(e.target.value)}
+                    placeholder="Walk-in"
+                    className="w-24 rounded border border-slate-300 bg-white px-2 py-1 font-mono text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  />
+                </div>
+                {!isEditing && (
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={saveAsNewCustomer}
+                      onChange={(e) => setSaveAsNewCustomer(e.target.checked)}
+                      className="h-3.5 w-3.5 rounded border-slate-300 accent-blue-700"
+                    />
+                    Save to Customers
+                  </label>
+                )}
+              </div>
+            ) : null}
           </div>
 
           <div className="md:col-span-2">

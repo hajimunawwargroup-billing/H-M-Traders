@@ -1,7 +1,7 @@
 import * as XLSX from 'xlsx';
 import type { Party, Product } from '../types/models';
 import { roundMoney } from './calculations';
-import { clampDiscountPercent, sanitizeKgPerPcs } from './wholesaleProduct';
+import { clampDiscountPercent, sanitizeKgPerPcs, sanitizeProductName } from './wholesaleProduct';
 
 export interface ParsedProductImportRow {
   rowNumber: number;
@@ -469,7 +469,7 @@ export function parseProductImportBuffer(
 
     const rowNumber = r + 1;
     const code = parseCellString(rawRow[codeCol]).slice(0, 60);
-    const name = parseCellString(rawRow[nameCol]).slice(0, 160);
+    const name = sanitizeProductName(parseCellString(rawRow[nameCol])).slice(0, 160);
 
     if (!code) {
       skippedRows.push({ rowNumber, reason: 'Missing Product Code' });

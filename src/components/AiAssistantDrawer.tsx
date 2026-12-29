@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Loader2,
@@ -36,6 +36,40 @@ interface ChatMessage {
   text: string;
 }
 
+const AI_FAB_POS_KEY = 'hm_traders_ai_fab_pos_v1';
+
+interface FabPosition {
+  x: number;
+  y: number;
+}
+
+function clampFabPosition(x: number, y: number, fabW: number, fabH: number): FabPosition {
+  if (typeof window === 'undefined') return { x, y };
+  const margin = 12;
+  const bottomMargin = window.innerWidth < 1024 ? 76 : 16;
+  const maxX = Math.max(margin, window.innerWidth - fabW - margin);
+  const maxY = Math.max(margin, window.innerHeight - fabH - bottomMargin);
+  return {
+    x: Math.round(Math.max(margin, Math.min(maxX, x))),
+    y: Math.round(Math.max(margin, Math.min(maxY, y))),
+  };
+}
+
+function loadSavedFabPosition(): FabPosition | null {
+  if (typeof window === 'undefined' || !window.localStorage) return null;
+  try {
+    const raw = window.localStorage.getItem(AI_FAB_POS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<FabPosition>;
+    if (typeof parsed.x === 'number' && typeof parsed.y === 'number' && Number.isFinite(parsed.x) && Number.isFinite(parsed.y)) {
+      return { x: parsed.x, y: parsed.y };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
 export function AiAssistantDrawer({
   open,
   isOnline,
@@ -50,10 +84,99 @@ export function AiAssistantDrawer({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [lastFailedQuestion, setLastFailedQuestion] = useState('');
+  const [fabPos, setFabPos] = useState<FabPosition | null>(() => loadSavedFabPosition());
 
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const prevAccessModeRef = useRef<AppAccessMode>(accessMode);
+  const fabRef = useRef<HTMLButtonElement | null>(null);
+  const dragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+    moved: boolean;
+  } | null>(null);
+
+  const reClampFab = useCallback(() => {
+    setFabPos((prev) => {
+      if (!prev) return null;
+      const rect = fabRef.current?.getBoundingClientRect();
+      const w = rect?.width || (window.innerWidth < 640 ? 72 : 170);
+      const h = rect?.height || 44;
+      return clampFabPosition(prev.x, prev.y, w, h);
+    });
+  }, []);
+
+  useEffect(() => {
+    reClampFab();
+    window.addEventListener('resize', reClampFab);
+    window.addEventListener('orientationchange', reClampFab);
+    return () => {
+      window.removeEventListener('resize', reClampFab);
+      window.removeEventListener('orientationchange', reClampFab);
+    };
+  }, [reClampFab]);
+
+  const handleFabPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const btn = e.currentTarget;
+    const rect = btn.getBoundingClientRect();
+    dragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      originX: rect.left,
+      originY: rect.top,
+      moved: false,
+    };
+    try {
+      btn.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore pointer capture issues
+    }
+  };
+
+  const handleFabPointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    const dx = e.clientX - drag.startX;
+    const dy = e.clientY - drag.startY;
+    if (!drag.moved && Math.hypot(dx, dy) < 6) return;
+    drag.moved = true;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const clamped = clampFabPosition(drag.originX + dx, drag.originY + dy, rect.width || 120, rect.height || 44);
+    setFabPos(clamped);
+  };
+
+  const handleFabPointerUp = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    dragRef.current = null;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    if (!drag.moved) {
+      onOpen();
+      return;
+    }
+    const rect = e.currentTarget.getBoundingClientRect();
+    const finalPos = clampFabPosition(rect.left, rect.top, rect.width || 120, rect.height || 44);
+    setFabPos(finalPos);
+    try {
+      window.localStorage.setItem(AI_FAB_POS_KEY, JSON.stringify(finalPos));
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleFabPointerCancel = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (dragRef.current?.pointerId === e.pointerId) {
+      dragRef.current = null;
+    }
+  };
 
   // Security hygiene: if switching from Owner -> Staff mode, clear prior Owner-mode conversation
   useEffect(() => {
@@ -157,21 +280,40 @@ export function AiAssistantDrawer({
 
   return (
     <>
-      {/* Sleek Floating Launcher Button */}
+      {/* Draggable Floating Launcher Button (tap to open, drag anywhere to reposition) */}
       {!open && (
         <button
+          ref={fabRef}
           type="button"
-          onClick={onOpen}
+          onPointerDown={handleFabPointerDown}
+          onPointerMove={handleFabPointerMove}
+          onPointerUp={handleFabPointerUp}
+          onPointerCancel={handleFabPointerCancel}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              onOpen();
+            }
+          }}
+          style={
+            fabPos
+              ? { left: `${fabPos.x}px`, top: `${fabPos.y}px`, touchAction: 'none' }
+              : { touchAction: 'none' }
+          }
           data-testid="ai-assistant-fab"
-          aria-label="Open H.M AI Business Assistant"
-          className="no-print fixed bottom-5 right-5 z-40 inline-flex items-center gap-2 rounded-full bg-slate-900 px-4 py-3 text-sm font-semibold text-white shadow-lg ring-1 ring-slate-900/10 transition-all hover:bg-blue-700 hover:shadow-xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:bg-blue-600 dark:ring-blue-400/30 dark:hover:bg-blue-500"
+          aria-label="Open H.M AI Business Assistant (draggable)"
+          title="Tap to open H.M AI Assistant · Drag to move"
+          className={`no-print fixed z-40 inline-flex cursor-grab select-none items-center gap-1.5 rounded-full bg-slate-900 px-3 py-2.5 text-xs font-semibold text-white shadow-lg ring-1 ring-slate-900/10 transition-colors hover:bg-blue-700 hover:shadow-xl active:cursor-grabbing focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 dark:bg-blue-600 dark:ring-blue-400/30 dark:hover:bg-blue-500 sm:gap-2 sm:px-4 sm:py-3 sm:text-sm ${
+            fabPos ? '' : 'bottom-20 right-3 sm:bottom-5 sm:right-5'
+          }`}
         >
-          <Sparkles className="h-4 w-4 text-amber-300" aria-hidden="true" />
-          <span>H.M AI Assistant</span>
+          <Sparkles className="h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
+          <span className="sm:hidden">AI</span>
+          <span className="hidden sm:inline">H.M AI Assistant</span>
           {!isOnline && (
             <span
               data-testid="ai-fab-offline-badge"
-              className="inline-flex items-center gap-1 rounded-full bg-amber-400/20 px-2 py-0.5 text-[10px] font-semibold text-amber-200 ring-1 ring-amber-300/40"
+              className="hidden items-center gap-1 rounded-full bg-amber-400/20 px-2 py-0.5 text-[10px] font-semibold text-amber-200 ring-1 ring-amber-300/40 sm:inline-flex"
             >
               <WifiOff className="h-2.5 w-2.5" aria-hidden="true" />
               Internet required for AI

@@ -58,7 +58,15 @@
 
 /* Compact A4 Invoice Layout Styles (Screen preview + Print + PDF, 25 rows/page) */
 .invoice-a4-sheet {
-  font-family: "Public Sans", "Noto Sans Arabic", ui-sans-serif, system-ui, sans-serif;
+  font-family: var(
+    --invoice-font-family,
+    "Public Sans",
+    "Noto Sans Arabic",
+    "Noto Naskh Arabic",
+    ui-sans-serif,
+    system-ui,
+    sans-serif
+  );
   color: #111827;
   background: #ffffff;
   overflow: visible;
@@ -85,11 +93,15 @@
   overflow: visible !important;
 }
 
+.invoice-pdf-capturing .no-print {
+  display: none !important;
+}
+
 .invoice-a4-table {
   width: 100%;
   border-collapse: collapse;
   table-layout: fixed;
-  font-size: 9.8px;
+  font-size: var(--invoice-font-size, 9.8px);
   line-height: 1.2;
   color: #111827;
 }
@@ -111,7 +123,7 @@
 .invoice-a4-table td {
   border: 1px solid #94a3b8;
   padding: 3.2px 5px;
-  font-size: 9.8px;
+  font-size: var(--invoice-font-size, 9.8px);
   line-height: 1.2;
   vertical-align: middle;
 }
@@ -119,7 +131,7 @@
 .invoice-a4-table th {
   background-color: #1e293b;
   color: #ffffff;
-  font-size: 9.5px;
+  font-size: calc(var(--invoice-font-size, 9.8px) - 0.3px);
   font-weight: 700;
   padding: 3.6px 5px;
   white-space: nowrap;

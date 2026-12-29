@@ -1,27 +1,54 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Check,
   Download,
   FileSpreadsheet,
   Loader2,
   Mail,
   MessageCircle,
+  Minus,
   Pencil,
+  Plus,
   Printer,
   RotateCcw,
   Send,
   Settings,
   Trash2,
   Truck,
+  X,
 } from 'lucide-react';
-import type { AppAccessMode, CompanyProfile, Invoice, Product } from '../types/models';
+import type { AppAccessMode, CompanyProfile, Invoice, LineItem, Product } from '../types/models';
+import type { CreateInvoiceInput } from '../store/stateActions';
 import {
   DEFAULT_LETTERHEAD_PATH,
   DEFAULT_LOGO_PATH,
   isLegacyLetterheadPath,
 } from '../store/seedData';
 import { getRolePermissions } from '../utils/accessControl';
-import { formatFixedAmount, formatInvoiceDate, roundMoney } from '../utils/calculations';
+import {
+  calculateDiscountAmount,
+  calculateDocumentTotals,
+  calculateDueDate,
+  calculateLineAmount,
+  createId,
+  formatFixedAmount,
+  formatInvoiceDate,
+  roundMoney,
+} from '../utils/calculations';
+import {
+  clampInvoiceFontSize,
+  DEFAULT_INVOICE_TYPOGRAPHY,
+  INVOICE_FONT_FAMILIES,
+  INVOICE_FONT_STEP,
+  loadInvoiceTypography,
+  MAX_INVOICE_FONT_SIZE,
+  MIN_INVOICE_FONT_SIZE,
+  resolveInvoiceFontStack,
+  saveInvoiceTypography,
+  type InvoiceFontFamilyId,
+  type InvoiceTypographyPrefs,
+} from '../utils/invoiceTypography';
 import { numberToWords } from '../utils/numberToWords';
 import {
   buildInvoiceEmailUrl,
@@ -47,6 +74,13 @@ interface InvoicePrintViewProps {
   accessMode?: AppAccessMode;
   onBack: () => void;
   onEditInvoice: (invoice: Invoice) => void;
+  onInlineSaveInvoice?: (invoiceId: string, input: CreateInvoiceInput) => void;
+  onUpdateCompanySignatures?: (
+    patch: Pick<
+      CompanyProfile,
+      'preparedByName' | 'preparedByLabel' | 'approvedByName' | 'approvedByLabel'
+    >,
+  ) => void;
   onRecordReturn: (invoice: Invoice) => void;
   onEditCompany: () => void;
   onDelete: (invoice: Invoice) => void;
@@ -54,6 +88,38 @@ interface InvoicePrintViewProps {
 }
 
 type PrintDocMode = 'invoice' | 'challan';
+
+interface PreviewDraft {
+  invoiceNo: string;
+  customerName: string;
+  customerAccountNo: string;
+  date: string;
+  termsDays: number;
+  dueDate: string;
+  notes: string;
+  items: LineItem[];
+  preparedByName: string;
+  preparedByLabel: string;
+  approvedByName: string;
+  approvedByLabel: string;
+}
+
+function buildDraftFromInvoice(invoice: Invoice, company: CompanyProfile): PreviewDraft {
+  return {
+    invoiceNo: invoice.invoiceNo,
+    customerName: invoice.customerName,
+    customerAccountNo: invoice.customerAccountNo,
+    date: invoice.date,
+    termsDays: invoice.termsDays,
+    dueDate: invoice.dueDate,
+    notes: invoice.notes,
+    items: invoice.items.map((item) => ({ ...item })),
+    preparedByName: company.preparedByName || 'FAIZAN GILLANI',
+    preparedByLabel: company.preparedByLabel || 'PREPARED BY',
+    approvedByName: company.approvedByName || 'MIAN ANAS SHAHBAZ MUNAWAR',
+    approvedByLabel: company.approvedByLabel || 'APPROVED BY (CEO)',
+  };
+}
 
 export function InvoicePrintView({
   invoice,
@@ -63,6 +129,8 @@ export function InvoicePrintView({
   accessMode = 'owner',
   onBack,
   onEditInvoice,
+  onInlineSaveInvoice,
+  onUpdateCompanySignatures,
   onRecordReturn,
   onEditCompany,
   onDelete,
@@ -77,13 +145,155 @@ export function InvoicePrintView({
   const [biltyNo, setBiltyNo] = useState('');
   const [pdfBusy, setPdfBusy] = useState(false);
   const [sendBusy, setSendBusy] = useState(false);
+  const [inlineEditing, setInlineEditing] = useState(false);
+  const [draft, setDraft] = useState<PreviewDraft>(() => buildDraftFromInvoice(invoice, company));
+  const [typography, setTypography] = useState<InvoiceTypographyPrefs>(() =>
+    loadInvoiceTypography(),
+  );
 
   useEffect(() => {
     setLetterheadError(false);
   }, [company.letterheadDataUrl]);
 
+  useEffect(() => {
+    if (!inlineEditing) {
+      setDraft(buildDraftFromInvoice(invoice, company));
+    }
+  }, [invoice, company, inlineEditing]);
+
+  useEffect(() => {
+    saveInvoiceTypography(typography);
+  }, [typography]);
+
+  const draftTotals = useMemo(() => calculateDocumentTotals(draft.items), [draft.items]);
+
+  const activeInv = inlineEditing
+    ? {
+        ...invoice,
+        invoiceNo: draft.invoiceNo,
+        customerName: draft.customerName,
+        customerAccountNo: draft.customerAccountNo,
+        date: draft.date,
+        termsDays: draft.termsDays,
+        dueDate: draft.dueDate,
+        notes: draft.notes,
+        items: draft.items,
+        subTotal: draftTotals.subTotal,
+        totalDiscount: draftTotals.totalDiscount,
+        totalTax: draftTotals.totalTax,
+        total: draftTotals.total,
+      }
+    : invoice;
+
+  const updateDraftItem = (itemId: string, patch: Partial<LineItem>) => {
+    setDraft((prev) => ({
+      ...prev,
+      items: prev.items.map((item) => {
+        if (item.id !== itemId) return item;
+        const next = { ...item, ...patch };
+        let nextDiscount = next.discount;
+        if ('discountPercent' in patch || (('quantity' in patch || 'rate' in patch) && !('discount' in patch) && next.discountPercent > 0)) {
+          nextDiscount = calculateDiscountAmount(next.quantity, next.rate, next.discountPercent);
+        }
+        const calc = calculateLineAmount(next.quantity, next.rate, next.taxPercent, nextDiscount);
+        return {
+          ...next,
+          discount: calc.discount,
+          amount: calc.amount,
+        };
+      }),
+    }));
+  };
+
+  const handleAddDraftRow = () => {
+    setDraft((prev) => ({
+      ...prev,
+      items: [
+        ...prev.items,
+        {
+          id: createId('li'),
+          productId: '',
+          productName: 'New Item',
+          urduName: '',
+          unit: 'Pcs',
+          quantity: 1,
+          rate: 0,
+          taxPercent: 0,
+          discountPercent: 0,
+          discount: 0,
+          amount: 0,
+        },
+      ],
+    }));
+  };
+
+  const handleRemoveDraftRow = (itemId: string) => {
+    setDraft((prev) => ({
+      ...prev,
+      items: prev.items.length > 1 ? prev.items.filter((i) => i.id !== itemId) : prev.items,
+    }));
+  };
+
+  const handleSaveInlineEdits = () => {
+    const cleanItems = draft.items.filter((i) => i.productName.trim() !== '' && i.quantity > 0);
+    if (!draft.customerName.trim()) {
+      onToast?.('Customer name cannot be empty.', 'error');
+      return;
+    }
+    if (cleanItems.length === 0) {
+      onToast?.('Keep at least one item with quantity greater than 0.', 'error');
+      return;
+    }
+    if (onInlineSaveInvoice) {
+      onInlineSaveInvoice(invoice.id, {
+        invoiceNo: draft.invoiceNo.trim() || invoice.invoiceNo,
+        customerId: invoice.customerId,
+        customerName: draft.customerName.trim(),
+        customerAccountNo: draft.customerAccountNo.trim(),
+        date: draft.date,
+        termsDays: Math.max(0, Math.round(draft.termsDays)),
+        dueDate: draft.dueDate,
+        items: cleanItems,
+        notes: draft.notes,
+      });
+    }
+    if (
+      onUpdateCompanySignatures &&
+      (draft.preparedByName !== company.preparedByName ||
+        draft.preparedByLabel !== company.preparedByLabel ||
+        draft.approvedByName !== company.approvedByName ||
+        draft.approvedByLabel !== company.approvedByLabel)
+    ) {
+      onUpdateCompanySignatures({
+        preparedByName: draft.preparedByName.trim(),
+        preparedByLabel: draft.preparedByLabel.trim() || 'PREPARED BY',
+        approvedByName: draft.approvedByName.trim(),
+        approvedByLabel: draft.approvedByLabel.trim() || 'APPROVED BY (CEO)',
+      });
+    }
+    setInlineEditing(false);
+    onToast?.('Preview edits saved');
+  };
+
+  const handleCancelInlineEdits = () => {
+    setDraft(buildDraftFromInvoice(invoice, company));
+    setInlineEditing(false);
+  };
+
+  const handleFontSizeStep = (delta: number) => {
+    setTypography((prev) => ({
+      ...prev,
+      fontSizePx: clampInvoiceFontSize(prev.fontSizePx + delta),
+    }));
+  };
+
   const handleDownloadPdf = async () => {
     if (!sheetRef.current) return;
+    const wasEditing = inlineEditing;
+    if (wasEditing) {
+      setInlineEditing(false);
+      await new Promise((r) => window.requestAnimationFrame(() => window.requestAnimationFrame(r)));
+    }
     setPdfBusy(true);
     try {
       const filename = buildPdfFilename(
@@ -215,14 +425,49 @@ export function InvoicePrintView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {perms.canEditSavedInvoice && (
+          {docMode === 'invoice' && perms.canEditSavedInvoice && !inlineEditing && (
+            <button
+              type="button"
+              data-testid="invoice-inline-edit-toggle"
+              onClick={() => {
+                setDraft(buildDraftFromInvoice(invoice, company));
+                setInlineEditing(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-md border border-blue-300 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-800 hover:bg-blue-100 whitespace-nowrap dark:border-blue-800 dark:bg-blue-950/50 dark:text-blue-300"
+            >
+              <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+              Edit on Preview
+            </button>
+          )}
+          {inlineEditing && (
+            <>
+              <button
+                type="button"
+                data-testid="invoice-inline-save-btn"
+                onClick={handleSaveInlineEdits}
+                className="inline-flex items-center gap-1.5 rounded-md bg-emerald-700 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-800 whitespace-nowrap"
+              >
+                <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                Save Changes
+              </button>
+              <button
+                type="button"
+                onClick={handleCancelInlineEdits}
+                className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+                Cancel
+              </button>
+            </>
+          )}
+          {perms.canEditSavedInvoice && !inlineEditing && (
             <button
               type="button"
               onClick={() => onEditInvoice(invoice)}
               className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
             >
               <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-              Edit Invoice
+              Full Editor
             </button>
           )}
           <button
@@ -350,6 +595,75 @@ export function InvoicePrintView({
         </div>
       )}
 
+      {/* Non-printable Live Font Controls Bar */}
+      {docMode === 'invoice' && (
+        <div
+          data-testid="invoice-font-controls"
+          className="no-print mx-auto flex max-w-[794px] flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-800 dark:bg-slate-900"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-semibold text-slate-700 dark:text-slate-300">Font:</span>
+            <div className="inline-flex items-center rounded-md border border-slate-300 bg-slate-50 dark:border-slate-700 dark:bg-slate-950">
+              <button
+                type="button"
+                aria-label="Decrease invoice font size"
+                disabled={typography.fontSizePx <= MIN_INVOICE_FONT_SIZE}
+                onClick={() => handleFontSizeStep(-INVOICE_FONT_STEP)}
+                className="px-2 py-1 text-slate-700 hover:bg-slate-200 disabled:opacity-40 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                <Minus className="h-3 w-3" />
+              </button>
+              <span className="min-w-[42px] border-x border-slate-300 px-2 py-1 text-center font-mono font-semibold tabular-nums text-slate-900 dark:border-slate-700 dark:text-slate-100">
+                {typography.fontSizePx}px
+              </span>
+              <button
+                type="button"
+                aria-label="Increase invoice font size"
+                disabled={typography.fontSizePx >= MAX_INVOICE_FONT_SIZE}
+                onClick={() => handleFontSizeStep(INVOICE_FONT_STEP)}
+                className="px-2 py-1 text-slate-700 hover:bg-slate-200 disabled:opacity-40 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                <Plus className="h-3 w-3" />
+              </button>
+            </div>
+            <select
+              aria-label="Invoice font family"
+              value={typography.fontFamily}
+              onChange={(e) =>
+                setTypography((prev) => ({
+                  ...prev,
+                  fontFamily: e.target.value as InvoiceFontFamilyId,
+                }))
+              }
+              className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+            >
+              {INVOICE_FONT_FAMILIES.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => setTypography({ ...DEFAULT_INVOICE_TYPOGRAPHY })}
+              className="rounded border border-slate-300 px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+            >
+              Reset
+            </button>
+          </div>
+          {inlineEditing && (
+            <button
+              type="button"
+              onClick={handleAddDraftRow}
+              className="inline-flex items-center gap-1 rounded-md border border-blue-300 bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-blue-800 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-300"
+            >
+              <Plus className="h-3 w-3" />
+              Add Row
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Exact A4 Printable Sheet (Always Pure White Paper & Black Ink) */}
       <article
         ref={sheetRef}
@@ -357,6 +671,12 @@ export function InvoicePrintView({
           docMode === 'challan'
             ? `Delivery Challan DC-${invoice.invoiceNo}`
             : `Invoice ${invoice.invoiceNo}`
+        }
+        style={
+          {
+            '--invoice-font-size': `${typography.fontSizePx}px`,
+            '--invoice-font-family': resolveInvoiceFontStack(typography.fontFamily),
+          } as React.CSSProperties
         }
         className="print-sheet invoice-a4-sheet mx-auto flex max-w-[794px] flex-col overflow-visible rounded-sm border border-slate-300 bg-white px-[8mm] py-[7mm] text-[#111827] shadow-xs dark:border-slate-700"
       >
@@ -399,29 +719,115 @@ export function InvoicePrintView({
                   <h2 className="text-[13px] font-extrabold uppercase leading-tight tracking-wide text-[#0f172a]">
                     Invoice
                   </h2>
-                  <span className="inline-flex items-center rounded-[3px] bg-[#e2e8f0] px-1.5 py-[1px] text-[9px] font-semibold leading-[1.25] text-slate-700 whitespace-nowrap">
-                    Account No: {invoice.customerAccountNo || '—'}
-                  </span>
+                  {inlineEditing ? (
+                    <span className="inline-flex items-center gap-1 rounded-[3px] bg-[#e2e8f0] px-1.5 py-[1px] text-[9px] font-semibold text-slate-700">
+                      <span>Account No:</span>
+                      <input
+                        type="text"
+                        aria-label="Edit account number"
+                        value={draft.customerAccountNo}
+                        onChange={(e) =>
+                          setDraft((prev) => ({ ...prev, customerAccountNo: e.target.value }))
+                        }
+                        className="w-16 rounded border border-blue-400 bg-white px-1 py-0 text-[9px] font-mono text-[#0f172a] print:border-0"
+                      />
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center rounded-[3px] bg-[#e2e8f0] px-1.5 py-[1px] text-[9px] font-semibold leading-[1.25] text-slate-700 whitespace-nowrap">
+                      Account No: {activeInv.customerAccountNo || '—'}
+                    </span>
+                  )}
                 </div>
-                <p className="mt-0.5 truncate text-[11px] font-bold leading-tight text-[#0f172a]">
-                  {invoice.customerName}
-                </p>
+                {inlineEditing ? (
+                  <input
+                    type="text"
+                    aria-label="Edit customer name"
+                    value={draft.customerName}
+                    onChange={(e) =>
+                      setDraft((prev) => ({ ...prev, customerName: e.target.value }))
+                    }
+                    className="mt-0.5 w-full rounded border border-blue-400 bg-white px-1.5 py-0.5 text-[11px] font-bold text-[#0f172a] print:border-0"
+                  />
+                ) : (
+                  <p className="mt-0.5 truncate text-[11px] font-bold leading-tight text-[#0f172a]">
+                    {activeInv.customerName}
+                  </p>
+                )}
               </div>
 
               <div className="grid min-w-0 flex-[0_0_46%] grid-cols-[auto_1fr_auto_1fr] items-center gap-x-2 gap-y-[2px] border-l border-[#cbd5e1] pl-2.5 text-[9.5px] leading-[1.25] text-[#111827]">
                 <span className="font-semibold text-slate-600 whitespace-nowrap">Inv No:</span>
-                <span className="invoice-a4-num font-bold text-[#0f172a]">{invoice.invoiceNo}</span>
+                {inlineEditing ? (
+                  <input
+                    type="text"
+                    aria-label="Edit invoice number"
+                    value={draft.invoiceNo}
+                    onChange={(e) =>
+                      setDraft((prev) => ({ ...prev, invoiceNo: e.target.value }))
+                    }
+                    className="w-full min-w-0 rounded border border-blue-400 bg-white px-1 py-0 font-mono text-[9.5px] font-bold text-[#0f172a] print:border-0"
+                  />
+                ) : (
+                  <span className="invoice-a4-num font-bold text-[#0f172a]">{activeInv.invoiceNo}</span>
+                )}
                 <span className="font-semibold text-slate-600 whitespace-nowrap">Date:</span>
-                <span className="invoice-a4-num font-bold text-[#0f172a]">
-                  {formatInvoiceDate(invoice.date)}
-                </span>
+                {inlineEditing ? (
+                  <input
+                    type="date"
+                    aria-label="Edit invoice date"
+                    value={draft.date}
+                    onChange={(e) => {
+                      const nextDate = e.target.value;
+                      setDraft((prev) => ({
+                        ...prev,
+                        date: nextDate,
+                        dueDate: calculateDueDate(nextDate, prev.termsDays),
+                      }));
+                    }}
+                    className="w-full min-w-0 rounded border border-blue-400 bg-white px-0.5 py-0 text-[9px] font-bold text-[#0f172a] print:border-0"
+                  />
+                ) : (
+                  <span className="invoice-a4-num font-bold text-[#0f172a]">
+                    {formatInvoiceDate(activeInv.date)}
+                  </span>
+                )}
 
                 <span className="font-semibold text-slate-600 whitespace-nowrap">Term Days:</span>
-                <span className="invoice-a4-num font-bold text-[#0f172a]">{invoice.termsDays}</span>
+                {inlineEditing ? (
+                  <input
+                    type="number"
+                    min="0"
+                    aria-label="Edit term days"
+                    value={draft.termsDays}
+                    onChange={(e) => {
+                      const nextTerms = Math.max(0, Number.parseInt(e.target.value, 10) || 0);
+                      setDraft((prev) => ({
+                        ...prev,
+                        termsDays: nextTerms,
+                        dueDate: calculateDueDate(prev.date, nextTerms),
+                      }));
+                    }}
+                    className="w-full min-w-0 rounded border border-blue-400 bg-white px-1 py-0 font-mono text-[9.5px] font-bold text-[#0f172a] print:border-0"
+                  />
+                ) : (
+                  <span className="invoice-a4-num font-bold text-[#0f172a]">{activeInv.termsDays}</span>
+                )}
                 <span className="font-semibold text-slate-600 whitespace-nowrap">Due Date:</span>
-                <span className="invoice-a4-num font-bold text-[#0f172a]">
-                  {formatInvoiceDate(invoice.dueDate)}
-                </span>
+                {inlineEditing ? (
+                  <input
+                    type="date"
+                    aria-label="Edit due date"
+                    value={draft.dueDate}
+                    onChange={(e) =>
+                      setDraft((prev) => ({ ...prev, dueDate: e.target.value }))
+                    }
+                    className="w-full min-w-0 rounded border border-blue-400 bg-white px-0.5 py-0 text-[9px] font-bold text-[#0f172a] print:border-0"
+                  />
+                ) : (
+                  <span className="invoice-a4-num font-bold text-[#0f172a]">
+                    {formatInvoiceDate(activeInv.dueDate)}
+                  </span>
+                )}
               </div>
             </section>
 
@@ -449,40 +855,158 @@ export function InvoicePrintView({
                   </tr>
                 </thead>
                 <tbody>
-                  {invoice.items.map((item, idx) => {
+                  {activeInv.items.map((item, idx) => {
                     const showUrduInline =
                       Boolean(item.urduName) && !item.productName.includes(item.urduName);
                     return (
                       <tr key={item.id}>
-                        <td className="invoice-a4-num text-center">{idx + 1}</td>
+                        <td className="invoice-a4-num text-center">
+                          {inlineEditing ? (
+                            <div className="flex items-center justify-center gap-0.5">
+                              <span>{idx + 1}</span>
+                              <button
+                                type="button"
+                                aria-label={`Remove row ${idx + 1}`}
+                                onClick={() => handleRemoveDraftRow(item.id)}
+                                className="no-print rounded px-0.5 text-[10px] font-bold text-red-600 hover:bg-red-100"
+                              >
+                                ×
+                              </button>
+                            </div>
+                          ) : (
+                            idx + 1
+                          )}
+                        </td>
                         <td className="text-left">
-                          <div className="invoice-a4-product-cell">
-                            <span className="invoice-a4-product-en" title={item.productName}>
-                              {item.productName}
-                            </span>
-                            {showUrduInline && (
-                              <span dir="rtl" lang="ur" className="invoice-urdu-inline">
-                                {item.urduName}
+                          {inlineEditing ? (
+                            <div className="flex items-center gap-1">
+                              <input
+                                type="text"
+                                aria-label={`Row ${idx + 1} product name`}
+                                value={item.productName}
+                                onChange={(e) =>
+                                  updateDraftItem(item.id, { productName: e.target.value })
+                                }
+                                className="min-w-0 flex-1 rounded border border-blue-300 bg-white px-1 py-0.5 text-[9.5px] print:border-0"
+                              />
+                              <input
+                                type="text"
+                                dir="rtl"
+                                aria-label={`Row ${idx + 1} Urdu name`}
+                                value={item.urduName}
+                                onChange={(e) =>
+                                  updateDraftItem(item.id, { urduName: e.target.value })
+                                }
+                                placeholder="اردو"
+                                className="w-20 rounded border border-blue-300 bg-white px-1 py-0.5 text-[9.5px] print:border-0"
+                              />
+                            </div>
+                          ) : (
+                            <div className="invoice-a4-product-cell">
+                              <span className="invoice-a4-product-en" title={item.productName}>
+                                {item.productName}
                               </span>
-                            )}
-                          </div>
+                              {showUrduInline && (
+                                <span dir="rtl" lang="ur" className="invoice-urdu-inline">
+                                  {item.urduName}
+                                </span>
+                              )}
+                            </div>
+                          )}
                         </td>
                         <td className="invoice-a4-num text-right">
-                          {item.quantity}
-                          {item.unit ? (
-                            <span className="ml-0.5 text-[8px] font-normal text-slate-500">
-                              {item.unit}
-                            </span>
-                          ) : null}
+                          {inlineEditing ? (
+                            <div className="flex items-center justify-end gap-0.5">
+                              <input
+                                type="number"
+                                min="0.01"
+                                step="any"
+                                aria-label={`Row ${idx + 1} quantity`}
+                                value={item.quantity}
+                                onChange={(e) =>
+                                  updateDraftItem(item.id, {
+                                    quantity: Number(e.target.value) || 0,
+                                  })
+                                }
+                                className="w-11 rounded border border-blue-300 bg-white px-1 py-0.5 text-right text-[9.5px] print:border-0"
+                              />
+                              <input
+                                type="text"
+                                aria-label={`Row ${idx + 1} unit`}
+                                value={item.unit}
+                                onChange={(e) =>
+                                  updateDraftItem(item.id, { unit: e.target.value })
+                                }
+                                className="w-8 rounded border border-blue-300 bg-white px-0.5 py-0.5 text-[8px] print:border-0"
+                              />
+                            </div>
+                          ) : (
+                            <>
+                              {item.quantity}
+                              {item.unit ? (
+                                <span className="ml-0.5 text-[8px] font-normal text-slate-500">
+                                  {item.unit}
+                                </span>
+                              ) : null}
+                            </>
+                          )}
                         </td>
                         <td className="invoice-a4-num text-right">
-                          {Number(item.rate || 0).toFixed(2)}
+                          {inlineEditing ? (
+                            <input
+                              type="number"
+                              min="0"
+                              step="any"
+                              aria-label={`Row ${idx + 1} rate`}
+                              value={item.rate}
+                              onChange={(e) =>
+                                updateDraftItem(item.id, { rate: Number(e.target.value) || 0 })
+                              }
+                              className="w-full rounded border border-blue-300 bg-white px-1 py-0.5 text-right text-[9.5px] print:border-0"
+                            />
+                          ) : (
+                            Number(item.rate || 0).toFixed(2)
+                          )}
                         </td>
                         <td className="invoice-a4-num text-right">
-                          {Number(item.discountPercent) || 0}%
+                          {inlineEditing ? (
+                            <input
+                              type="number"
+                              min="0"
+                              max="100"
+                              step="any"
+                              aria-label={`Row ${idx + 1} discount percent`}
+                              value={item.discountPercent}
+                              onChange={(e) =>
+                                updateDraftItem(item.id, {
+                                  discountPercent: Number(e.target.value) || 0,
+                                })
+                              }
+                              className="w-full rounded border border-blue-300 bg-white px-1 py-0.5 text-right text-[9.5px] print:border-0"
+                            />
+                          ) : (
+                            `${Number(item.discountPercent) || 0}%`
+                          )}
                         </td>
                         <td className="invoice-a4-num text-right">
-                          {formatFixedAmount(item.discount)}
+                          {inlineEditing ? (
+                            <input
+                              type="number"
+                              min="0"
+                              step="any"
+                              aria-label={`Row ${idx + 1} discount amount`}
+                              value={item.discount}
+                              onChange={(e) =>
+                                updateDraftItem(item.id, {
+                                  discount: Number(e.target.value) || 0,
+                                  discountPercent: 0,
+                                })
+                              }
+                              className="w-full rounded border border-blue-300 bg-white px-1 py-0.5 text-right text-[9.5px] print:border-0"
+                            />
+                          ) : (
+                            formatFixedAmount(item.discount)
+                          )}
                         </td>
                         <td className="invoice-a4-num text-right font-bold">
                           {formatFixedAmount(item.amount)}
@@ -499,33 +1023,83 @@ export function InvoicePrintView({
               <div className="min-w-0 flex-[0_0_68%]">
                 <div className="mb-2.5 border-l-2 border-[#64748b] bg-[#f8fafc] px-1.5 py-[3px] text-[8px] leading-[1.3] text-slate-700">
                   <span className="mr-1 font-bold text-[#0f172a]">Total in Words:</span>
-                  <span>{numberToWords(invoice.total)}</span>
+                  <span>{numberToWords(activeInv.total)}</span>
                 </div>
 
-                {invoice.notes && (
+                {activeInv.notes && !inlineEditing && (
                   <p className="mb-2 text-[8px] leading-[1.25] text-slate-600">
                     <span className="mr-1 font-semibold text-[#0f172a]">Remarks:</span>
-                    {invoice.notes}
+                    {activeInv.notes}
                   </p>
                 )}
 
                 <div className="flex items-end gap-7">
                   <div className="min-w-[110px]">
-                    <div className="border-b border-[#475569] pb-0.5 text-center text-[8px] font-bold uppercase leading-tight text-[#0f172a]">
-                      {company.preparedByName || 'FAIZAN GILLANI'}
-                    </div>
-                    <div className="pt-0.5 text-center text-[7px] font-semibold uppercase leading-tight tracking-wide text-slate-500">
-                      {(company.preparedByLabel || 'PREPARED BY').toUpperCase()}
-                    </div>
+                    {inlineEditing ? (
+                      <>
+                        <input
+                          type="text"
+                          aria-label="Edit Prepared By name"
+                          value={draft.preparedByName}
+                          onChange={(e) =>
+                            setDraft((prev) => ({ ...prev, preparedByName: e.target.value }))
+                          }
+                          className="w-32 border-b border-blue-400 bg-blue-50/40 pb-0.5 text-center text-[8px] font-bold uppercase text-[#0f172a] print:border-[#475569] print:bg-transparent"
+                        />
+                        <input
+                          type="text"
+                          aria-label="Edit Prepared By label"
+                          value={draft.preparedByLabel}
+                          onChange={(e) =>
+                            setDraft((prev) => ({ ...prev, preparedByLabel: e.target.value }))
+                          }
+                          className="mt-0.5 w-32 bg-blue-50/40 text-center text-[7px] font-semibold uppercase text-slate-500 print:bg-transparent"
+                        />
+                      </>
+                    ) : (
+                      <>
+                        <div className="border-b border-[#475569] pb-0.5 text-center text-[8px] font-bold uppercase leading-tight text-[#0f172a]">
+                          {company.preparedByName || 'FAIZAN GILLANI'}
+                        </div>
+                        <div className="pt-0.5 text-center text-[7px] font-semibold uppercase leading-tight tracking-wide text-slate-500">
+                          {(company.preparedByLabel || 'PREPARED BY').toUpperCase()}
+                        </div>
+                      </>
+                    )}
                   </div>
 
                   <div className="min-w-[145px]">
-                    <div className="border-b border-[#475569] pb-0.5 text-center text-[8px] font-bold uppercase leading-tight text-[#0f172a]">
-                      {company.approvedByName || 'MIAN ANAS SHAHBAZ MUNAWAR'}
-                    </div>
-                    <div className="pt-0.5 text-center text-[7px] font-semibold uppercase leading-tight tracking-wide text-slate-500">
-                      {(company.approvedByLabel || 'APPROVED BY (CEO)').toUpperCase()}
-                    </div>
+                    {inlineEditing ? (
+                      <>
+                        <input
+                          type="text"
+                          aria-label="Edit Approved By name"
+                          value={draft.approvedByName}
+                          onChange={(e) =>
+                            setDraft((prev) => ({ ...prev, approvedByName: e.target.value }))
+                          }
+                          className="w-44 border-b border-blue-400 bg-blue-50/40 pb-0.5 text-center text-[8px] font-bold uppercase text-[#0f172a] print:border-[#475569] print:bg-transparent"
+                        />
+                        <input
+                          type="text"
+                          aria-label="Edit Approved By label"
+                          value={draft.approvedByLabel}
+                          onChange={(e) =>
+                            setDraft((prev) => ({ ...prev, approvedByLabel: e.target.value }))
+                          }
+                          className="mt-0.5 w-44 bg-blue-50/40 text-center text-[7px] font-semibold uppercase text-slate-500 print:bg-transparent"
+                        />
+                      </>
+                    ) : (
+                      <>
+                        <div className="border-b border-[#475569] pb-0.5 text-center text-[8px] font-bold uppercase leading-tight text-[#0f172a]">
+                          {company.approvedByName || 'MIAN ANAS SHAHBAZ MUNAWAR'}
+                        </div>
+                        <div className="pt-0.5 text-center text-[7px] font-semibold uppercase leading-tight tracking-wide text-slate-500">
+                          {(company.approvedByLabel || 'APPROVED BY (CEO)').toUpperCase()}
+                        </div>
+                      </>
+                    )}
                   </div>
                 </div>
               </div>
@@ -533,21 +1107,21 @@ export function InvoicePrintView({
               <div className="min-w-0 flex-[0_0_calc(32%-12px)] overflow-hidden rounded-[3px] border border-[#94a3b8]">
                 <div className="flex items-center justify-between gap-2 px-2 py-1 text-[9.5px] leading-[1.25] text-[#111827]">
                   <span className="font-semibold text-slate-700">Sub Total</span>
-                  <span className="invoice-a4-num font-bold">{formatFixedAmount(invoice.subTotal)}</span>
+                  <span className="invoice-a4-num font-bold">{formatFixedAmount(activeInv.subTotal)}</span>
                 </div>
 
-                {invoice.totalDiscount > 0 && (
+                {activeInv.totalDiscount > 0 && (
                   <div className="flex items-center justify-between gap-2 border-t border-[#e2e8f0] px-2 py-1 text-[9.5px] leading-[1.25] text-[#111827]">
                     <span className="font-semibold text-slate-700">Discount</span>
                     <span className="invoice-a4-num font-bold">
-                      -{formatFixedAmount(invoice.totalDiscount)}
+                      -{formatFixedAmount(activeInv.totalDiscount)}
                     </span>
                   </div>
                 )}
 
                 <div className="flex items-center justify-between gap-2 bg-[#1e293b] px-2 py-1.5 text-[10px] font-bold leading-[1.2] text-white">
                   <span>Total</span>
-                  <span className="invoice-a4-num">Rs. {formatFixedAmount(invoice.total)}</span>
+                  <span className="invoice-a4-num">Rs. {formatFixedAmount(activeInv.total)}</span>
                 </div>
               </div>
             </section>
