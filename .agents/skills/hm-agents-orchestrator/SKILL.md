@@ -18,6 +18,7 @@ Run the complete spec-to-ship pipeline for **H.M TRADERS** with strict quality g
 - **Architecture:** `project-docs/hm-traders-architecture.md`
 - **Specialist Roster & Report Templates:** [specialist-roster.md](./references/specialist-roster.md)
 - **Automated QA Gate Script:** [qa-gate.ps1](./scripts/qa-gate.ps1)
+- **Studio Operations Skill:** [../hm-studio-operations/SKILL.md](../hm-studio-operations/SKILL.md) (operational triage, process optimization & `/swarm` resource coordination)
 
 ## 4-Phase Autonomous Workflow
 

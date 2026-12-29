@@ -3,7 +3,8 @@
 > **Business:** H.M TRADERS ("Deals In Asli Shahbaz Industry") — Wholesale Sanitary, Pipes, Conduits & Fittings, Gujranwala, Pakistan  
 > **Stack:** Vite 8 + React 19 + TypeScript + Tailwind v4 + PWA + Firebase (Auth & Firestore) + Vercel Serverless AI (Gemini)  
 > **Firebase Project:** `gen-lang-client-0957663697` · **Live URL:** https://h-m-traders.vercel.app/  
-> **Autonomous Pipeline Skill:** `.agents/skills/hm-agents-orchestrator/SKILL.md`
+> **Autonomous Pipeline Skill:** `.agents/skills/hm-agents-orchestrator/SKILL.md`  
+> **Studio Operations Skill:** `.agents/skills/hm-studio-operations/SKILL.md`
 
 ## 1. Security & Access Control (Non-Negotiable)
 - **Whitelisted Admin Emails:** Only `hajimunawwargroup@gmail.com` (Primary Admin) and `mustafaischoolpakistan@gmail.com` (Sub-Admin) are allowed in `src/utils/adminWhitelist.ts` and `firestore.rules`. Never add or restore `asi@industry.com`.

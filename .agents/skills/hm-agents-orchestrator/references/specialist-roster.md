@@ -12,6 +12,7 @@
 | **`hm-evidence-qa`** | QA / Script | Runs `.agents/skills/hm-agents-orchestrator/scripts/qa-gate.ps1` + adds/runs focused regression tests. | Evidence required (exact counts & exit codes). No shortcuts. |
 | **`hm-reality-checker`** | Final Gate | Reviews final git diff, live Vercel probes (`-LiveUrl`), security headers, latency, and RBAC matrix. | Defaults to **NEEDS WORK** unless every gate passes with evidence. |
 | **`hm-tool-evaluator`** | Audit / Benchmarks | Runs periodic weighted scoring (Functionality, Usability, Performance, Security, Integration, Support, TCO). | Quantified metrics only (latency avg/P95, bundle size, test pass rate). |
+| **`hm-studio-operations`** | Studio Operations / Swarm Ops | Coordinates day-to-day efficiency, process optimization, backlog triage, parallel file ownership, and runs `ops-status.ps1` across Market/Office/Shop and Swarm workflows. | Uses conflict-free file scopes; never edits `firestore.rules` directly; reports measured metrics only. |
 
 ---
 
