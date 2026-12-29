@@ -23,7 +23,6 @@ import { extractDistinctCreators, getRolePermissions } from '../utils/accessCont
 import { containsUrdu, formatCurrency, getStockStatus } from '../utils/calculations';
 import { buildLowStockSummary } from '../utils/lowStockAlerts';
 import { buildProductsCsv, triggerFileDownload } from '../utils/exportBackup';
-import { buildInventoryWorkbook, downloadWorkbook } from '../utils/excelExport';
 import { isQuantityTracked, sanitizeProductName } from '../utils/wholesaleProduct';
 import { UrduText } from './UrduText';
 import { ApprovalBadge, RolePill } from './ApprovalBadge';
@@ -205,9 +204,16 @@ export function InventoryView({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => {
-              const wb = buildInventoryWorkbook(filtered, perms.canViewCostPrice, suppliers);
-              downloadWorkbook(wb, 'hm-traders-inventory.xlsx');
+            onClick={async () => {
+              try {
+                const { buildInventoryWorkbook, downloadWorkbook } = await import(
+                  '../utils/excelExport'
+                );
+                const wb = buildInventoryWorkbook(filtered, perms.canViewCostPrice, suppliers);
+                downloadWorkbook(wb, 'hm-traders-inventory.xlsx');
+              } catch (err) {
+                console.error('Failed to export inventory Excel:', err);
+              }
             }}
             className="inline-flex items-center justify-center gap-1.5 rounded-md border border-emerald-300 bg-emerald-50/70 px-3 py-2 text-xs font-medium text-emerald-800 hover:bg-emerald-100/70 dark:border-emerald-800/80 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-950 whitespace-nowrap sm:text-sm"
           >

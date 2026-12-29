@@ -1,4 +1,8 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
+import {
+  buildDiagnosticReportText,
+  recordClientDiagnostic,
+} from '../utils/clientDiagnostics';
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -7,15 +11,18 @@ interface ErrorBoundaryProps {
 interface ErrorBoundaryState {
   hasError: boolean;
   message: string;
+  copied: boolean;
 }
 
 export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
+  private copiedTimer: number | null = null;
+
   constructor(props: ErrorBoundaryProps) {
     super(props);
-    this.state = { hasError: false, message: '' };
+    this.state = { hasError: false, message: '', copied: false };
   }
 
-  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+  static getDerivedStateFromError(error: Error): Partial<ErrorBoundaryState> {
     return {
       hasError: true,
       message: error.message || 'An unexpected error occurred.',
@@ -23,8 +30,52 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
+    recordClientDiagnostic({
+      source: 'error-boundary',
+      operation: 'react-render',
+      message: error.message || 'Unexpected render error',
+      context: {
+        componentStack: (info.componentStack || '').slice(0, 240),
+      },
+    });
     console.error('Application ErrorBoundary caught:', error, info);
   }
+
+  componentWillUnmount() {
+    if (this.copiedTimer !== null) {
+      window.clearTimeout(this.copiedTimer);
+      this.copiedTimer = null;
+    }
+  }
+
+  private handleCopyDiagnostics = async () => {
+    const reportText = buildDiagnosticReportText();
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(reportText);
+      } else {
+        const textarea = document.createElement('textarea');
+        textarea.value = reportText;
+        textarea.setAttribute('readonly', '');
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        document.execCommand('copy');
+        document.body.removeChild(textarea);
+      }
+      this.setState({ copied: true });
+      if (this.copiedTimer !== null) {
+        window.clearTimeout(this.copiedTimer);
+      }
+      this.copiedTimer = window.setTimeout(() => {
+        this.setState({ copied: false });
+        this.copiedTimer = null;
+      }, 2000);
+    } catch {
+      this.setState({ copied: false });
+    }
+  };
 
   render() {
     if (this.state.hasError) {
@@ -42,13 +93,22 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
                 {this.state.message}
               </pre>
             )}
-            <button
-              type="button"
-              onClick={() => window.location.reload()}
-              className="mt-4 rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500"
-            >
-              Reload Application
-            </button>
+            <div className="mt-4 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500"
+              >
+                Reload Application
+              </button>
+              <button
+                type="button"
+                onClick={() => void this.handleCopyDiagnostics()}
+                className="rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+              >
+                {this.state.copied ? 'Copied' : 'Copy Diagnostics'}
+              </button>
+            </div>
           </div>
         </div>
       );

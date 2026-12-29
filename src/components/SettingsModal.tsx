@@ -48,7 +48,6 @@ import {
   validateFirestoreBackupJson,
   type ValidatedBackupResult,
 } from '../utils/firestoreBackupCodec';
-import { buildFullBusinessWorkbook, downloadWorkbook } from '../utils/excelExport';
 import { getTodayIso } from '../utils/calculations';
 import type { UsePWAInstallResult } from '../hooks/usePWAInstall';
 import { BrandLogo } from './BrandLogo';
@@ -381,10 +380,20 @@ export function SettingsModal({
     }
   };
 
-  const handleDownloadFullExcel = () => {
-    const today = getTodayIso();
-    const wb = buildFullBusinessWorkbook(appState, today);
-    downloadWorkbook(wb, `hm-traders-full-business-report-${today}.xlsx`);
+  const handleDownloadFullExcel = async () => {
+    try {
+      const { buildFullBusinessWorkbook, downloadWorkbook } = await import(
+        '../utils/excelExport'
+      );
+      const today = getTodayIso();
+      const wb = buildFullBusinessWorkbook(appState, today);
+      downloadWorkbook(wb, `hm-traders-full-business-report-${today}.xlsx`);
+    } catch (err) {
+      onToast(
+        err instanceof Error ? err.message : 'Failed to export full business Excel report.',
+        'error',
+      );
+    }
   };
 
   const handleSubmit = (e: React.FormEvent) => {

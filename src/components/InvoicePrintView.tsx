@@ -55,7 +55,6 @@ import {
   openExternalLinkSafely,
   sendInvoiceToCustomer,
 } from '../utils/customerSend';
-import { buildSingleInvoiceWorkbook, downloadWorkbook } from '../utils/excelExport';
 import {
   buildPdfFilename,
   downloadElementAsA4Pdf,
@@ -317,14 +316,24 @@ export function InvoicePrintView({
     }
   };
 
-  const handleDownloadExcel = () => {
-    const wb = buildSingleInvoiceWorkbook(invoice, company);
-    const filename = buildPdfFilename('invoice', invoice.invoiceNo, invoice.customerName).replace(
-      /\.pdf$/i,
-      '.xlsx',
-    );
-    downloadWorkbook(wb, filename);
-    onToast?.(`Saved ${filename}`);
+  const handleDownloadExcel = async () => {
+    try {
+      const { buildSingleInvoiceWorkbook, downloadWorkbook } = await import(
+        '../utils/excelExport'
+      );
+      const wb = buildSingleInvoiceWorkbook(invoice, company);
+      const filename = buildPdfFilename('invoice', invoice.invoiceNo, invoice.customerName).replace(
+        /\.pdf$/i,
+        '.xlsx',
+      );
+      downloadWorkbook(wb, filename);
+      onToast?.(`Saved ${filename}`);
+    } catch (err) {
+      onToast?.(
+        err instanceof Error ? err.message : 'Failed to export invoice Excel.',
+        'error',
+      );
+    }
   };
 
   const handleSendToCustomer = async () => {

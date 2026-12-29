@@ -538,6 +538,7 @@ export function AppShell({
                 firestorePersistenceMode={firestorePersistenceMode}
                 syncErrors={syncErrors}
                 syncBusy={syncBusy}
+                isAdmin={userRole === 'admin'}
                 onClose={handleCloseSyncPanel}
                 onManualSyncNow={handleManualSyncNow}
                 onClearSyncErrors={handleClearSyncErrors}

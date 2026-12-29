@@ -1,5 +1,4 @@
-import { jsPDF } from 'jspdf';
-import { toPng } from 'html-to-image';
+import type { jsPDF as JsPdfInstance } from 'jspdf';
 import type { CompanyProfile, Invoice } from '../types/models';
 import {
   DEFAULT_LETTERHEAD_PATH,
@@ -93,6 +92,7 @@ async function captureElementPng(
 
   element.classList.add('invoice-pdf-capturing');
   try {
+    const { toPng } = await import('html-to-image');
     const dataUrl = await toPng(element, {
       cacheBust: false,
       pixelRatio: 2,
@@ -151,7 +151,7 @@ const A4_FULL_BLEED_MARGINS: PdfPageMargins = {
  * slices cleanly across consecutive portrait A4 pages at full width.
  */
 async function addImageFullWidthA4(
-  pdf: jsPDF,
+  pdf: JsPdfInstance,
   dataUrl: string,
   pxWidth: number,
   pxHeight: number,
@@ -212,6 +212,7 @@ export async function generateA4PdfBlobFromElement(element: HTMLElement): Promis
   // without double margins or shrinking the 4:1 header banner.
   const hasBuiltInA4Padding = element.classList.contains('invoice-a4-sheet');
   const { dataUrl, width, height } = await captureElementPng(element);
+  const { jsPDF } = await import('jspdf');
   const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true });
   await addImageFullWidthA4(
     pdf,
@@ -410,6 +411,7 @@ async function renderInvoicesToPdf(invoices: Invoice[], company: CompanyProfile)
   if (invoices.length === 0) {
     throw new Error('Select at least one invoice to export.');
   }
+  const { jsPDF } = await import('jspdf');
   const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true });
   const host = document.createElement('div');
   host.style.position = 'fixed';

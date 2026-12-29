@@ -15,7 +15,6 @@ import {
   formatDisplayDate,
   getTodayIso,
 } from '../utils/calculations';
-import { buildCashBookWorkbook, downloadWorkbook } from '../utils/excelExport';
 import {
   buildDailyCashBook,
   buildDailyClosingSummary,
@@ -97,9 +96,14 @@ export function ReportsView({
     triggerFileDownload(`hm-traders-cashbook-${cashDate}.csv`, csv, 'text/csv;charset=utf-8');
   };
 
-  const handleExportCashBookExcel = () => {
-    const wb = buildCashBookWorkbook(cashBook, cashDate, state.company);
-    downloadWorkbook(wb, `hm-traders-cashbook-${cashDate}.xlsx`);
+  const handleExportCashBookExcel = async () => {
+    try {
+      const { buildCashBookWorkbook, downloadWorkbook } = await import('../utils/excelExport');
+      const wb = buildCashBookWorkbook(cashBook, cashDate, state.company);
+      downloadWorkbook(wb, `hm-traders-cashbook-${cashDate}.xlsx`);
+    } catch (err) {
+      console.error('Failed to export cash book Excel:', err);
+    }
   };
 
   return (

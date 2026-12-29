@@ -29,7 +29,6 @@ import {
   toggleSelectAllIds,
   toggleSelectionId,
 } from '../utils/customerSend';
-import { buildSalesWorkbook, downloadWorkbook } from '../utils/excelExport';
 import { buildInvoicesCsv, triggerFileDownload } from '../utils/exportBackup';
 import { downloadCombinedInvoicesPdf } from '../utils/pdfExport';
 import { InvoiceBuilder } from './InvoiceBuilder';
@@ -282,10 +281,20 @@ export function SalesView({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => {
-              const wb = buildSalesWorkbook(filtered, company);
-              downloadWorkbook(wb, 'hm-traders-sales-invoices.xlsx');
-              onToast?.('Saved hm-traders-sales-invoices.xlsx');
+            onClick={async () => {
+              try {
+                const { buildSalesWorkbook, downloadWorkbook } = await import(
+                  '../utils/excelExport'
+                );
+                const wb = buildSalesWorkbook(filtered, company);
+                downloadWorkbook(wb, 'hm-traders-sales-invoices.xlsx');
+                onToast?.('Saved hm-traders-sales-invoices.xlsx');
+              } catch (err) {
+                onToast?.(
+                  err instanceof Error ? err.message : 'Failed to export sales Excel report.',
+                  'error',
+                );
+              }
             }}
             className="inline-flex items-center justify-center gap-1.5 rounded-md border border-emerald-300 bg-emerald-50/70 px-3.5 py-2.5 text-sm font-medium text-emerald-800 hover:bg-emerald-100 whitespace-nowrap dark:border-emerald-800/80 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-950"
           >

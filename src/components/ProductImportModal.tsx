@@ -9,13 +9,7 @@ import {
 } from 'lucide-react';
 import type { Party, Product } from '../types/models';
 import { containsUrdu, formatCurrency } from '../utils/calculations';
-import { downloadWorkbook } from '../utils/excelExport';
-import {
-  buildSampleImportWorkbook,
-  parseProductImportBuffer,
-  type ParsedProductImportRow,
-  type ProductImportPreview,
-} from '../utils/productImport';
+import type { ParsedProductImportRow, ProductImportPreview } from '../utils/productImport';
 import { UrduText } from './UrduText';
 
 interface ProductImportModalProps {
@@ -90,6 +84,7 @@ export function ProductImportModal({
     setParseError('');
     try {
       const buffer = await file.arrayBuffer();
+      const { parseProductImportBuffer } = await import('../utils/productImport');
       const result = parseProductImportBuffer(buffer, file.name, existingProducts, suppliers);
       if (!result.ok) {
         setPreview(null);
@@ -180,9 +175,17 @@ export function ProductImportModal({
             </div>
             <button
               type="button"
-              onClick={() => {
-                const wb = buildSampleImportWorkbook();
-                downloadWorkbook(wb, 'hm-traders-product-import-template.xlsx');
+              onClick={async () => {
+                try {
+                  const [{ buildSampleImportWorkbook }, { downloadWorkbook }] = await Promise.all([
+                    import('../utils/productImport'),
+                    import('../utils/excelExport'),
+                  ]);
+                  const wb = buildSampleImportWorkbook();
+                  downloadWorkbook(wb, 'hm-traders-product-import-template.xlsx');
+                } catch {
+                  setParseError('Could not generate the sample Excel template. Please try again.');
+                }
               }}
               className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap"
             >

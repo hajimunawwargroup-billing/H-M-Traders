@@ -3,7 +3,6 @@ import { ArrowLeft, Download, FileSpreadsheet, Loader2, Printer, RotateCcw } fro
 import type { CompanyProfile, LedgerEntry, Party } from '../types/models';
 import { DEFAULT_LOGO_PATH } from '../store/seedData';
 import { formatFixedAmount, formatInvoiceDate, getTodayIso } from '../utils/calculations';
-import { buildLedgerWorkbook, downloadWorkbook } from '../utils/excelExport';
 import { buildLedgerStatement } from '../utils/ledgerReport';
 import { buildPdfFilename, downloadElementAsA4Pdf } from '../utils/pdfExport';
 import { BrandLogo } from './BrandLogo';
@@ -63,11 +62,19 @@ export function LedgerPrintView({
     }
   };
 
-  const handleExportExcel = () => {
-    const wb = buildLedgerWorkbook(party, report, company);
-    const filename = buildPdfFilename('statement', todayIso, party.name).replace(/\.pdf$/i, '.xlsx');
-    downloadWorkbook(wb, filename);
-    onToast?.(`Saved ${filename}`);
+  const handleExportExcel = async () => {
+    try {
+      const { buildLedgerWorkbook, downloadWorkbook } = await import('../utils/excelExport');
+      const wb = buildLedgerWorkbook(party, report, company);
+      const filename = buildPdfFilename('statement', todayIso, party.name).replace(/\.pdf$/i, '.xlsx');
+      downloadWorkbook(wb, filename);
+      onToast?.(`Saved ${filename}`);
+    } catch (err) {
+      onToast?.(
+        err instanceof Error ? err.message : 'Failed to export statement Excel.',
+        'error',
+      );
+    }
   };
 
   return (

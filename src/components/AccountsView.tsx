@@ -44,11 +44,6 @@ import {
   formatDisplayDate,
   getTodayIso,
 } from '../utils/calculations';
-import {
-  buildChequesWorkbook,
-  buildLedgerWorkbook,
-  downloadWorkbook,
-} from '../utils/excelExport';
 import { buildAccountsCsv, triggerFileDownload } from '../utils/exportBackup';
 import { buildLedgerStatement } from '../utils/ledgerReport';
 import { UrduText } from './UrduText';
@@ -622,10 +617,20 @@ export function AccountsView({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => {
-                  const wb = buildChequesWorkbook(filteredCheques);
-                  downloadWorkbook(wb, `hm-traders-cheques-pdc-${todayIso}.xlsx`);
-                  onToast?.('Saved Cheques (PDC) Excel report');
+                onClick={async () => {
+                  try {
+                    const { buildChequesWorkbook, downloadWorkbook } = await import(
+                      '../utils/excelExport'
+                    );
+                    const wb = buildChequesWorkbook(filteredCheques);
+                    downloadWorkbook(wb, `hm-traders-cheques-pdc-${todayIso}.xlsx`);
+                    onToast?.('Saved Cheques (PDC) Excel report');
+                  } catch (err) {
+                    onToast?.(
+                      err instanceof Error ? err.message : 'Failed to export Cheques Excel report.',
+                      'error',
+                    );
+                  }
                 }}
                 className="inline-flex items-center gap-1.5 rounded-md border border-emerald-300 bg-emerald-50/70 px-3 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap dark:border-emerald-800/80 dark:bg-emerald-950/50 dark:text-emerald-300"
               >
@@ -1011,14 +1016,26 @@ export function AccountsView({
                     </button>
                     <button
                       type="button"
-                      onClick={() => {
-                        const report = buildLedgerStatement(activeParty, ledgerEntries, '', '');
-                        const wb = buildLedgerWorkbook(activeParty, report, company);
-                        downloadWorkbook(
-                          wb,
-                          `hm-traders-ledger-${activeParty.accountNo || activeParty.name}.xlsx`,
-                        );
-                        onToast?.(`Exported ${activeParty.name} ledger to Excel`);
+                      onClick={async () => {
+                        try {
+                          const { buildLedgerWorkbook, downloadWorkbook } = await import(
+                            '../utils/excelExport'
+                          );
+                          const report = buildLedgerStatement(activeParty, ledgerEntries, '', '');
+                          const wb = buildLedgerWorkbook(activeParty, report, company);
+                          downloadWorkbook(
+                            wb,
+                            `hm-traders-ledger-${activeParty.accountNo || activeParty.name}.xlsx`,
+                          );
+                          onToast?.(`Exported ${activeParty.name} ledger to Excel`);
+                        } catch (err) {
+                          onToast?.(
+                            err instanceof Error
+                              ? err.message
+                              : 'Failed to export ledger Excel report.',
+                            'error',
+                          );
+                        }
                       }}
                       className="inline-flex items-center gap-1.5 rounded-md border border-emerald-300 bg-emerald-50/70 px-2.5 py-1.5 text-xs font-medium text-emerald-800 hover:bg-emerald-100 whitespace-nowrap dark:border-emerald-800/80 dark:bg-emerald-950/50 dark:text-emerald-300"
                     >

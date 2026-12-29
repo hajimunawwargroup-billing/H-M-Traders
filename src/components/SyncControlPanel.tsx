@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
   Cloud,
   CloudOff,
+  Copy,
   Database,
+  Download,
   Loader2,
   RefreshCw,
   RotateCcw,
@@ -14,6 +17,10 @@ import {
   X,
 } from 'lucide-react';
 import type { SyncErrorEntry } from '../types/models';
+import {
+  buildDiagnosticReportText,
+  getClientDiagnostics,
+} from '../utils/clientDiagnostics';
 import {
   formatLastSyncedLabel,
   type CloudSyncState,
@@ -29,6 +36,7 @@ export interface SyncControlPanelProps {
   firestorePersistenceMode?: string;
   syncErrors: SyncErrorEntry[];
   syncBusy?: boolean;
+  isAdmin?: boolean;
   onClose: () => void;
   onManualSyncNow: () => Promise<void>;
   onClearSyncErrors: () => void;
@@ -74,22 +82,39 @@ export function SyncControlPanel({
   firestorePersistenceMode,
   syncErrors,
   syncBusy = false,
+  isAdmin = false,
   onClose,
   onManualSyncNow,
   onClearSyncErrors,
   onResetOfflineCache,
 }: SyncControlPanelProps) {
   const panelRef = useRef<HTMLDivElement | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetBusy, setResetBusy] = useState(false);
+  const [diagnosticsCopied, setDiagnosticsCopied] = useState(false);
 
   // Reset inline confirmation whenever panel closes
   useEffect(() => {
     if (!open) {
       setConfirmReset(false);
       setResetBusy(false);
+      setDiagnosticsCopied(false);
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
+      }
     }
   }, [open]);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // Close on Escape key and outside click (ignoring toggle pill button itself)
   useEffect(() => {
@@ -192,6 +217,59 @@ export function SyncControlPanel({
       setResetBusy(false);
       setConfirmReset(false);
     }
+  };
+
+  const clientDiagnosticCount = isAdmin ? getClientDiagnostics().length : 0;
+
+  const getDiagnosticReport = () =>
+    buildDiagnosticReportText({
+      syncErrors,
+      isOnline,
+      persistenceMode: firestorePersistenceMode,
+      pendingWriteCount,
+    });
+
+  const handleCopyDiagnostics = async () => {
+    const reportText = getDiagnosticReport();
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(reportText);
+      } else {
+        const textarea = document.createElement('textarea');
+        textarea.value = reportText;
+        textarea.setAttribute('readonly', '');
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        document.execCommand('copy');
+        document.body.removeChild(textarea);
+      }
+      setDiagnosticsCopied(true);
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+      }
+      copiedTimerRef.current = window.setTimeout(() => {
+        setDiagnosticsCopied(false);
+        copiedTimerRef.current = null;
+      }, 2000);
+    } catch {
+      setDiagnosticsCopied(false);
+    }
+  };
+
+  const handleDownloadDiagnostics = () => {
+    const reportText = getDiagnosticReport();
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    const blob = new Blob([reportText], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `hm-traders-diagnostics-${dateStamp}.txt`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   return (
@@ -404,6 +482,53 @@ export function SyncControlPanel({
             </ul>
           )}
         </section>
+
+        {/* Admin-Only Diagnostics Section */}
+        {isAdmin && (
+          <section
+            aria-label="Diagnostics"
+            data-testid="sync-diagnostics-section"
+            className="space-y-2 rounded-lg border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-800/40"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                Diagnostics
+              </h3>
+              <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                {clientDiagnosticCount} client · {syncErrors.length} sync
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                data-testid="copy-diagnostics-btn"
+                onClick={() => void handleCopyDiagnostics()}
+                className="inline-flex items-center justify-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 dark:hover:text-white"
+              >
+                {diagnosticsCopied ? (
+                  <>
+                    <Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                    <span>Copied!</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3 w-3" aria-hidden="true" />
+                    <span>Copy Diagnostics</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                data-testid="download-diagnostics-btn"
+                onClick={handleDownloadDiagnostics}
+                className="inline-flex items-center justify-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 dark:hover:text-white"
+              >
+                <Download className="h-3 w-3" aria-hidden="true" />
+                <span>Download Log</span>
+              </button>
+            </div>
+          </section>
+        )}
       </div>
 
       {/* Footer Maintenance Action */}

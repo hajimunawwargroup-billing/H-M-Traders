@@ -24,17 +24,17 @@
 
 ## Next Backlog Tasks (Ready for `hm-agents-orchestrator`)
 
-### [ ] Task 1: Code-Split Heavy Export Libraries (`xlsx`, `jspdf`, `html2canvas`)
+### [x] Task 1: Code-Split Heavy Export Libraries (`xlsx`, `jspdf`, `html2canvas`)
 - **Owner:** `hm-frontend-dev` / `hm-backend-sync-dev`
-- **Requirement:** Replace eager top-level imports of `xlsx`, `jspdf`, and `html2canvas` (or configure `build.rolldownOptions.output.codeSplitting` in `vite.config.ts`) so the initial main JS bundle drops well below the current `2.70 MB` (`781 kB` gzip) and improves mobile load speed.
-- **QA Acceptance:** `qa-gate.ps1` passes (`0` TS errors, all tests pass, build succeeds, main chunk size significantly reduced and verified in build output).
+- **Requirement:** Replace eager top-level imports of `xlsx`, `jspdf`, and `html-to-image` (used by `pdfExport.ts`) and configure `build.rolldownOptions.output.codeSplitting` in `vite.config.ts` so the initial main JS bundle drops well below `2.57 MB` and improves mobile load speed.
+- **QA Acceptance:** `PASS` — main `index-*.js` reduced from `2636.3 KB` to `655.9 KB` (`-75.1%`); largest chunk is `vendor-pdf` (`675.0 KB`).
 
-### [ ] Task 2: Add Multi-Role Approval & Offline Minimal-Diff Regression Suite
+### [x] Task 2: Add Multi-Role Approval & Offline Minimal-Diff Regression Suite
 - **Owner:** `hm-backend-sync-dev`
 - **Requirement:** Add comprehensive unit tests covering `market`, `office`, and `shop` pending creates across all 8 collections (`invoices`, `purchases`, `payments`, `salesReturns`, `expenses`, `cheques`, `parties`, `products`), Admin approval/rejection minimal-diff payloads, and zero-delete enforcement.
-- **QA Acceptance:** `qa-gate.ps1` passes with new tests green and `firestore.rules` ESLint = `0` errors.
+- **QA Acceptance:** `PASS` — `src/utils/multiRoleApproval.test.ts` (`5/5` passed; total suite `103/103` pass; `firestore.rules` ESLint = `0` errors).
 
-### [ ] Task 3: Add Structured Client Error Telemetry Hook (`ErrorBoundary` & `SyncControlPanel`)
+### [x] Task 3: Add Structured Client Error Telemetry Hook (`ErrorBoundary` & `SyncControlPanel`)
 - **Owner:** `hm-frontend-dev`
 - **Requirement:** Add a clean, privacy-safe (no secrets/PII/cost prices) client error ring-buffer helper used by `ErrorBoundary.tsx` and `SyncControlPanel.tsx` so Admin can copy/export recent diagnostic logs when reporting an issue.
-- **QA Acceptance:** `qa-gate.ps1` passes with unit tests for log sanitization/redaction and capping.
+- **QA Acceptance:** `PASS` — `src/utils/clientDiagnostics.ts` + `src/utils/clientDiagnostics.test.ts` (`5/5` passed); Admin-only Diagnostics UI gated via `isAdmin={userRole === 'admin'}`.
