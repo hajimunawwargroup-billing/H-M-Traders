@@ -234,15 +234,15 @@ export function InvoicePrintView({
     }));
   };
 
-  const handleSaveInlineEdits = () => {
+  const handleSaveInlineEdits = (): boolean => {
     const cleanItems = draft.items.filter((i) => i.productName.trim() !== '' && i.quantity > 0);
     if (!draft.customerName.trim()) {
       onToast?.('Customer name cannot be empty.', 'error');
-      return;
+      return false;
     }
     if (cleanItems.length === 0) {
       onToast?.('Keep at least one item with quantity greater than 0.', 'error');
-      return;
+      return false;
     }
     if (onInlineSaveInvoice) {
       onInlineSaveInvoice(invoice.id, {
@@ -273,6 +273,14 @@ export function InvoicePrintView({
     }
     setInlineEditing(false);
     onToast?.('Preview edits saved');
+    return true;
+  };
+
+  const prepareCleanSheetForOutput = async (): Promise<boolean> => {
+    if (!inlineEditing) return true;
+    if (!handleSaveInlineEdits()) return false;
+    await new Promise((r) => window.requestAnimationFrame(() => window.requestAnimationFrame(r)));
+    return true;
   };
 
   const handleCancelInlineEdits = () => {
@@ -289,11 +297,7 @@ export function InvoicePrintView({
 
   const handleDownloadPdf = async () => {
     if (!sheetRef.current) return;
-    const wasEditing = inlineEditing;
-    if (wasEditing) {
-      setInlineEditing(false);
-      await new Promise((r) => window.requestAnimationFrame(() => window.requestAnimationFrame(r)));
-    }
+    if (!(await prepareCleanSheetForOutput())) return;
     setPdfBusy(true);
     try {
       const filename = buildPdfFilename(
@@ -324,6 +328,7 @@ export function InvoicePrintView({
   };
 
   const handleSendToCustomer = async () => {
+    if (!(await prepareCleanSheetForOutput())) return;
     setSendBusy(true);
     try {
       const result = await sendInvoiceToCustomer(
@@ -348,6 +353,7 @@ export function InvoicePrintView({
 
   const handleSendEmail = async () => {
     if (!customerEmail.trim()) return;
+    if (!(await prepareCleanSheetForOutput())) return;
     setSendBusy(true);
     try {
       const { blob, filename } = await generateInvoicePdfFile(
@@ -368,7 +374,8 @@ export function InvoicePrintView({
     }
   };
 
-  const handlePrint = () => {
+  const handlePrint = async () => {
+    if (!(await prepareCleanSheetForOutput())) return;
     window.print();
   };
 

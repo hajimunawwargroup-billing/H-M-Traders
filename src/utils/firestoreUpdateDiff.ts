@@ -1,0 +1,84 @@
+const APPROVAL_META_KEYS = [
+  'approvalStatus',
+  'approvedBy',
+  'approvedByName',
+  'approvedAt',
+  'rejectionReason',
+] as const;
+
+const APPROVAL_META_KEY_SET = new Set<string>(APPROVAL_META_KEYS);
+
+/**
+ * Computes the minimal Firestore `update()` field map so writes strictly satisfy
+ * `affectedKeys().hasOnly(...)` security rules on legacy and current documents.
+ *
+ * Returns `null` when the write must be skipped (e.g., non-admin trying to edit an invoice).
+ */
+export function computeMinimalFirestoreUpdateFields(
+  sub: string,
+  prevFields: Record<string, unknown> | undefined,
+  nextFields: Record<string, unknown>,
+  isAdmin: boolean,
+): Record<string, unknown> | null {
+  if (!isAdmin && sub === 'products') {
+    // Staff updates to products are strictly limited to stockQty + updatedDate + updatedAt
+    return {
+      stockQty: nextFields.stockQty,
+      updatedDate: nextFields.updatedDate,
+    };
+  }
+
+  if (!isAdmin && sub === 'invoices') {
+    // Staff cannot edit saved invoices
+    return null;
+  }
+
+  if (isAdmin && prevFields) {
+    const allKeys = new Set([...Object.keys(prevFields), ...Object.keys(nextFields)]);
+    const changedKeys: string[] = [];
+    for (const key of allKeys) {
+      if (JSON.stringify(prevFields[key]) !== JSON.stringify(nextFields[key])) {
+        changedKeys.push(key);
+      }
+    }
+
+    // 1. Approval-only updates across ALL 8 operational collections
+    if (
+      changedKeys.length > 0 &&
+      changedKeys.every((key) => APPROVAL_META_KEY_SET.has(key))
+    ) {
+      const payload: Record<string, unknown> = {};
+      for (const key of APPROVAL_META_KEYS) {
+        if (key in nextFields) {
+          payload[key] = nextFields[key];
+        } else if (key === 'rejectionReason') {
+          payload[key] = '';
+        }
+      }
+      return payload;
+    }
+
+    // 2. Cheque Pending -> Cleared / Bounced strict rule transitions
+    if (sub === 'cheques' && prevFields.status === 'Pending') {
+      if (
+        nextFields.status === 'Cleared' &&
+        typeof nextFields.clearedPaymentId === 'string' &&
+        nextFields.clearedPaymentId.trim() !== ''
+      ) {
+        return {
+          status: 'Cleared',
+          clearedPaymentId: nextFields.clearedPaymentId,
+        };
+      }
+      if (nextFields.status === 'Bounced') {
+        return {
+          status: 'Bounced',
+          bounceReason:
+            typeof nextFields.bounceReason === 'string' ? nextFields.bounceReason : '',
+        };
+      }
+    }
+  }
+
+  return { ...nextFields };
+}

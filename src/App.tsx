@@ -1042,7 +1042,7 @@ export function App() {
   // Invoice & Sales Return actions (atomic Firestore transactions when online + cloud-connected)
   const handleCreateInvoice = async (input: CreateInvoiceInput) => {
     try {
-      const { state: next, invoice, payment } = createInvoice(stateRef.current, {
+      const { state: next, invoice, payment, createdParty } = createInvoice(stateRef.current, {
         ...input,
         accessMode: effectiveAccessMode,
         maxStaffDiscountPercent: stateRef.current.company.maxStaffDiscountPercent,
@@ -1051,7 +1051,13 @@ export function App() {
 
       if (cloudUser && activeWorkspaceId && cloudReadyRef.current && navigator.onLine) {
         setCloudSyncState('syncing');
-        await commitInvoiceTransaction(activeWorkspaceId, invoice, payment, knownPathsRef.current);
+        await commitInvoiceTransaction(
+          activeWorkspaceId,
+          invoice,
+          payment,
+          knownPathsRef.current,
+          createdParty,
+        );
         skipNextDeltaSyncRef.current = true;
         setLastSyncedAt(new Date().toISOString());
         setCloudSyncState('synced');

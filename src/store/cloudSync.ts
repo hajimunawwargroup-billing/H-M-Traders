@@ -36,6 +36,7 @@ import {
   isQuantityTracked,
   sanitizeKgPerPcs,
 } from '../utils/wholesaleProduct';
+import { computeMinimalFirestoreUpdateFields } from '../utils/firestoreUpdateDiff';
 
 function clampStr(val: string | undefined | null, maxLen: number): string {
   const s = (val ?? '').trim();
@@ -202,7 +203,7 @@ export function buildProductCostFields(p: Product) {
   };
 }
 
-function buildPartyFields(p: Party) {
+export function buildPartyFields(p: Party) {
   return {
     accountNo: clampStr(p.accountNo, 40),
     type: p.type,
@@ -661,29 +662,22 @@ export async function syncStateDeltaToCloud(
       }
       const p = `${wsPath}/${sub}/${id}`;
       if (knownPaths.has(p) && supportsUpdate) {
-        if (!isAdmin && sub === 'products') {
-          // Staff updates to products are strictly limited to stockQty + updatedDate + updatedAt
-          pendingWrites.push({
-            id,
-            path: p,
-            kind: 'update',
-            payload: {
-              stockQty: nextFields.stockQty,
-              updatedDate: nextFields.updatedDate,
-              updatedAt: serverTimestamp(),
-            },
-          });
-        } else if (!isAdmin && sub === 'invoices') {
-          // Staff cannot edit saved invoices
+        const prevFields = prev ? (buildFields(prev) as Record<string, unknown>) : undefined;
+        const minimalFields = computeMinimalFirestoreUpdateFields(
+          sub,
+          prevFields,
+          nextFields as Record<string, unknown>,
+          isAdmin,
+        );
+        if (!minimalFields) {
           continue;
-        } else {
-          pendingWrites.push({
-            id,
-            path: p,
-            kind: 'update',
-            payload: { ...nextFields, updatedAt: serverTimestamp() },
-          });
         }
+        pendingWrites.push({
+          id,
+          path: p,
+          kind: 'update',
+          payload: { ...minimalFields, updatedAt: serverTimestamp() },
+        });
       } else if (!knownPaths.has(p)) {
         const base: Record<string, unknown> = {
           ownerId: uid,

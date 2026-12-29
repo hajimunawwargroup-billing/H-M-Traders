@@ -7,6 +7,7 @@ import {
   resolveInvoiceFontStack,
 } from './invoiceTypography';
 import { sanitizeProductName } from './wholesaleProduct';
+import { computeMinimalFirestoreUpdateFields } from './firestoreUpdateDiff';
 import {
   buildPartyLedger,
   calculateDiscountAmount,
@@ -356,7 +357,7 @@ test('walk-in invoices save cleanly without polluting Accounts Ledger, and saveA
   const partiesBefore = initial.parties.length;
 
   const metricsBefore = computeDashboardMetrics(initial, '2026-12-29');
-  const { state: afterWalkIn, invoice: walkInInv, payment: walkInPay } = createInvoice(initial, {
+  const { state: afterWalkIn, invoice: walkInInv, payment: walkInPay, createdParty: walkInCreatedParty } = createInvoice(initial, {
     customerName: 'Cash Buyer Gujranwala',
     customerAccountNo: 'Walk-in',
     date: '2026-12-29',
@@ -379,6 +380,7 @@ test('walk-in invoices save cleanly without polluting Accounts Ledger, and saveA
   });
 
   assert.equal(walkInInv.customerId, WALK_IN_CUSTOMER_ID);
+  assert.equal(walkInCreatedParty, null);
   assert.equal(walkInInv.customerName, 'Cash Buyer Gujranwala');
   assert.equal(walkInInv.customerAccountNo, 'Walk-in');
   assert.equal(afterWalkIn.parties.length, partiesBefore);
@@ -406,7 +408,7 @@ test('walk-in invoices save cleanly without polluting Accounts Ledger, and saveA
   assert.equal(editedInv.total, prod.rate * 3);
 
   // saveAsNewCustomer creates a party profile and links invoice
-  const { state: afterSaveParty, invoice: linkedInv } = createInvoice(afterInlineEdit, {
+  const { state: afterSaveParty, invoice: linkedInv, createdParty: newCustParty } = createInvoice(afterInlineEdit, {
     customerName: 'New Saved Shop',
     date: '2026-12-29',
     termsDays: 7,
@@ -426,7 +428,56 @@ test('walk-in invoices save cleanly without polluting Accounts Ledger, and saveA
     ],
   });
   assert.equal(afterSaveParty.parties.length, partiesBefore + 1);
+  assert.ok(newCustParty);
+  assert.equal(newCustParty.id, linkedInv.customerId);
   assert.notEqual(linkedInv.customerId, WALK_IN_CUSTOMER_ID);
+});
+
+test('computeMinimalFirestoreUpdateFields keeps approval and cheque diffs strictly within Firestore rules', () => {
+  // Approval-only diff on immutable purchase bill
+  const prevPur = {
+    billNo: 'PUR-1',
+    total: 5000,
+    approvalStatus: 'pending',
+  };
+  const nextPur = {
+    billNo: 'PUR-1',
+    total: 5000,
+    approvalStatus: 'approved',
+    approvedBy: 'admin_1',
+    approvedByName: 'Mian Anas',
+    approvedAt: '2026-12-30T00:00:00.000Z',
+    rejectionReason: '',
+  };
+  assert.deepEqual(computeMinimalFirestoreUpdateFields('purchases', prevPur, nextPur, true), {
+    approvalStatus: 'approved',
+    approvedBy: 'admin_1',
+    approvedByName: 'Mian Anas',
+    approvedAt: '2026-12-30T00:00:00.000Z',
+    rejectionReason: '',
+  });
+
+  // Cheque Pending -> Cleared diff
+  const prevChq = { chequeNo: '123', status: 'Pending', clearedPaymentId: '', bounceReason: '' };
+  const clearedChq = { chequeNo: '123', status: 'Cleared', clearedPaymentId: 'pay_99', bounceReason: '' };
+  assert.deepEqual(computeMinimalFirestoreUpdateFields('cheques', prevChq, clearedChq, true), {
+    status: 'Cleared',
+    clearedPaymentId: 'pay_99',
+  });
+
+  // Cheque Pending -> Bounced diff
+  const bouncedChq = { chequeNo: '123', status: 'Bounced', clearedPaymentId: '', bounceReason: 'Insufficient funds' };
+  assert.deepEqual(computeMinimalFirestoreUpdateFields('cheques', prevChq, bouncedChq, true), {
+    status: 'Bounced',
+    bounceReason: 'Insufficient funds',
+  });
+
+  // Staff cannot edit saved invoices; product update restricted to stockQty + updatedDate
+  assert.equal(computeMinimalFirestoreUpdateFields('invoices', { total: 1 }, { total: 2 }, false), null);
+  assert.deepEqual(
+    computeMinimalFirestoreUpdateFields('products', { stockQty: 5, rate: 10 }, { stockQty: 4, rate: 99, updatedDate: '2026-12-30' }, false),
+    { stockQty: 4, updatedDate: '2026-12-30' },
+  );
 });
 
 test('quickUpdateProductRate and invoiceTypography apply custom font size and family', () => {

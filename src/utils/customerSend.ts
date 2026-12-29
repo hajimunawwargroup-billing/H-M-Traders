@@ -1,5 +1,6 @@
 import type { CompanyProfile, Invoice } from '../types/models';
 import { formatFixedAmount, formatInvoiceDate } from './calculations';
+import { numberToWords } from './numberToWords';
 import { generateInvoicePdfFile, triggerBlobDownload } from './pdfExport';
 import { buildWhatsAppShareUrl, formatWhatsAppInvoiceMessage } from './whatsapp';
 
@@ -57,7 +58,7 @@ export function buildInvoiceEmailUrl(
     `Sub Total: Rs. ${formatFixedAmount(invoice.subTotal)}`,
     invoice.totalDiscount > 0 ? `Discount: -Rs. ${formatFixedAmount(invoice.totalDiscount)}` : null,
     `Total: Rs. ${formatFixedAmount(invoice.total)}`,
-    `In Words: ${invoice.totalInWords}`,
+    `In Words: ${numberToWords(invoice.total)}`,
     '',
     `Note: The official A4 PDF copy (${invoice.invoiceNo}) has been downloaded so you can attach it to this email.`,
     '',

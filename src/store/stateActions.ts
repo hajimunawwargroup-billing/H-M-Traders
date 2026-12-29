@@ -707,8 +707,9 @@ export interface CreateInvoiceInput {
 export function createInvoice(
   state: AppState,
   input: CreateInvoiceInput,
-): { state: AppState; invoice: Invoice; payment: Payment | null } {
+): { state: AppState; invoice: Invoice; payment: Payment | null; createdParty: Party | null } {
   let workingState = state;
+  let createdParty: Party | null = null;
   let resolvedCustomerId = (input.customerId ?? '').trim();
   let customer = resolvedCustomerId && !isWalkInCustomerId(resolvedCustomerId)
     ? workingState.parties.find((p) => p.id === resolvedCustomerId) ?? null
@@ -744,6 +745,7 @@ export function createInvoice(
         actor: input.actor,
       });
       workingState = saved.state;
+      createdParty = saved.party;
       customer = saved.party;
       resolvedCustomerId = customer.id;
       customerAccountNo = customer.accountNo;
@@ -855,6 +857,7 @@ export function createInvoice(
     },
     invoice,
     payment,
+    createdParty,
   };
 }
 

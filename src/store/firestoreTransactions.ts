@@ -4,10 +4,11 @@ import {
   serverTimestamp,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
-import type { Invoice, Payment, Purchase, SalesReturn } from '../types/models';
+import type { Invoice, Party, Payment, Purchase, SalesReturn } from '../types/models';
 import { getTodayIso, roundMoney } from '../utils/calculations';
 import {
   buildInvoiceFields,
+  buildPartyFields,
   buildPaymentFields,
   buildPurchaseFields,
   buildSalesReturnFields,
@@ -23,6 +24,7 @@ export async function commitInvoiceTransaction(
   invoice: Invoice,
   payment: Payment | null,
   knownPaths: Set<string>,
+  createdParty?: Party | null,
 ): Promise<void> {
   const wsPath = `workspaces/${workspaceId}`;
   const today = getTodayIso();
@@ -71,6 +73,18 @@ export async function commitInvoiceTransaction(
         });
       }
 
+      // 2b. If walk-in "Save to Customers" created a new party, persist it atomically in the same transaction
+      if (createdParty) {
+        const partyRef = doc(db, 'workspaces', workspaceId, 'parties', createdParty.id);
+        tx.set(partyRef, {
+          ownerId: workspaceId,
+          ...buildPartyFields(createdParty),
+          createdDate: createdParty.createdAt.slice(0, 40),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
       // 3. Create the Sales Invoice document
       const invRef = doc(db, 'workspaces', workspaceId, 'invoices', invoice.id);
       tx.set(invRef, {
@@ -95,6 +109,9 @@ export async function commitInvoiceTransaction(
     });
 
     knownPaths.add(`${wsPath}/invoices/${invoice.id}`);
+    if (createdParty) {
+      knownPaths.add(`${wsPath}/parties/${createdParty.id}`);
+    }
     if (payment) {
       knownPaths.add(`${wsPath}/payments/${payment.id}`);
     }
