@@ -27,7 +27,7 @@ test('formatWhatsAppInvoiceMessage includes company, invoice meta, items, and to
   assert.ok(msg.includes('1. HM CONDIUT 4" پائپ — 80 × 411 = Rs. 32,880.00'));
   assert.ok(msg.includes('*Total: Rs. 113,592.50*'));
   assert.ok(
-    msg.includes('One Hundred Thirteen Thousand Five Hundred Ninety-two Point Five Only.'),
+    msg.includes('One Hundred Thirteen Thousand Five Hundred Ninety-Two Rupees and Fifty Paisa Only.'),
   );
 });
 

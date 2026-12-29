@@ -21,32 +21,6 @@ const ONES = [
   'Nineteen',
 ];
 
-const ONES_LOWER = [
-  '',
-  'one',
-  'two',
-  'three',
-  'four',
-  'five',
-  'six',
-  'seven',
-  'eight',
-  'nine',
-];
-
-const DIGIT_WORDS = [
-  'Zero',
-  'One',
-  'Two',
-  'Three',
-  'Four',
-  'Five',
-  'Six',
-  'Seven',
-  'Eight',
-  'Nine',
-];
-
 const TENS = [
   '',
   '',
@@ -77,7 +51,7 @@ function convertBelowThousand(num: number): string {
     } else {
       const ten = Math.floor(remainder / 10);
       const one = remainder % 10;
-      parts.push(one > 0 ? `${TENS[ten]}-${ONES_LOWER[one]}` : TENS[ten]);
+      parts.push(one > 0 ? `${TENS[ten]}-${ONES[one]}` : TENS[ten]);
     }
   }
 
@@ -86,7 +60,7 @@ function convertBelowThousand(num: number): string {
 
 export function numberToWords(value: number): string {
   if (!Number.isFinite(value)) {
-    return 'Zero Only.';
+    return 'Zero Rupees Only.';
   }
 
   const isNegative = value < 0;
@@ -95,7 +69,7 @@ export function numberToWords(value: number): string {
   const decimalPart = Math.round((rounded - whole) * 100);
 
   if (whole === 0 && decimalPart === 0) {
-    return 'Zero Only.';
+    return 'Zero Rupees Only.';
   }
 
   const chunks: string[] = [];
@@ -116,14 +90,15 @@ export function numberToWords(value: number): string {
   const wholeWords = chunks.length > 0 ? chunks.join(' ') : 'Zero';
   const prefix = isNegative ? 'Minus ' : '';
 
-  if (decimalPart > 0) {
-    const decimalDigits = String(decimalPart).padStart(2, '0').replace(/0+$/, '');
-    const pointWords = decimalDigits
-      .split('')
-      .map((d) => DIGIT_WORDS[Number(d)])
-      .join(' ');
-    return `${prefix}${wholeWords} Point ${pointWords} Only.`;
+  if (whole > 0 && decimalPart > 0) {
+    const rupeeUnit = whole === 1 ? 'Rupee' : 'Rupees';
+    return `${prefix}${wholeWords} ${rupeeUnit} and ${convertBelowThousand(decimalPart)} Paisa Only.`;
   }
 
-  return `${prefix}${wholeWords} Only.`;
+  if (whole === 0 && decimalPart > 0) {
+    return `${prefix}${convertBelowThousand(decimalPart)} Paisa Only.`;
+  }
+
+  const rupeeUnit = whole === 1 ? 'Rupee' : 'Rupees';
+  return `${prefix}${wholeWords} ${rupeeUnit} Only.`;
 }

@@ -18,7 +18,7 @@ test('buildLedgerStatement computes full customer statement accurately', () => {
   assert.equal(report.closingStatusLabel, 'Receivable');
   assert.equal(
     report.closingInWords,
-    'Eighty-two Thousand Ninety-two Point Five Only.',
+    'Eighty-Two Thousand Ninety-Two Rupees and Fifty Paisa Only.',
   );
 });
 

@@ -7,6 +7,7 @@ import {
   isLegacyLetterheadPath,
 } from '../store/seedData';
 import { formatFixedAmount, formatInvoiceDate } from './calculations';
+import { numberToWords } from './numberToWords';
 
 function sanitizeFileSegment(raw: string): string {
   return raw
@@ -82,25 +83,31 @@ async function captureElementPng(
     }
   }
   const rect = element.getBoundingClientRect();
-  const width = options?.targetWidthPx ?? Math.max(Math.round(rect.width), element.scrollWidth, 718);
+  const width = options?.targetWidthPx ?? Math.max(Math.round(rect.width), 733);
   const height = Math.max(Math.round(rect.height), element.scrollHeight, 200);
 
-  const dataUrl = await toPng(element, {
-    cacheBust: false,
-    pixelRatio: 2,
-    backgroundColor: '#ffffff',
-    width,
-    height,
-    style: {
-      margin: '0',
-      boxShadow: 'none',
-      borderRadius: '0',
-      border: 'none',
-      ...(options?.stripPadding ? { padding: '0' } : {}),
-    },
-  });
+  element.classList.add('invoice-pdf-capturing');
+  try {
+    const dataUrl = await toPng(element, {
+      cacheBust: false,
+      pixelRatio: 2,
+      backgroundColor: '#ffffff',
+      width,
+      height,
+      style: {
+        margin: '0',
+        boxShadow: 'none',
+        borderRadius: '0',
+        border: 'none',
+        overflow: 'visible',
+        ...(options?.stripPadding ? { padding: '0' } : {}),
+      },
+    });
 
-  return { dataUrl, width, height };
+    return { dataUrl, width, height };
+  } finally {
+    element.classList.remove('invoice-pdf-capturing');
+  }
 }
 
 async function loadImageFromDataUrl(dataUrl: string): Promise<HTMLImageElement> {
@@ -120,10 +127,10 @@ interface PdfPageMargins {
 }
 
 const A4_PRINT_MARGINS: PdfPageMargins = {
-  topMm: 8,
-  rightMm: 10,
-  bottomMm: 10,
-  leftMm: 10,
+  topMm: 7,
+  rightMm: 8,
+  bottomMm: 7,
+  leftMm: 8,
 };
 
 const A4_FULL_BLEED_MARGINS: PdfPageMargins = {
@@ -242,135 +249,145 @@ function sanitizeImageSrc(rawUrl: string | undefined | null, fallback = ''): str
   return fallback;
 }
 
-function buildStandaloneInvoiceSheetHtml(invoice: Invoice, company: CompanyProfile): string {
+export function buildStandaloneInvoiceSheetHtml(invoice: Invoice, company: CompanyProfile): string {
   const safeLogoSrc = sanitizeImageSrc(company.logoDataUrl, DEFAULT_LOGO_PATH);
   const rawLetterhead = isLegacyLetterheadPath(company.letterheadDataUrl)
     ? DEFAULT_LETTERHEAD_PATH
     : company.letterheadDataUrl;
   const safeLetterheadSrc = sanitizeImageSrc(rawLetterhead, DEFAULT_LETTERHEAD_PATH);
   const headerHtml = safeLetterheadSrc
-    ? `<img src="${escapeHtml(safeLetterheadSrc)}" alt="${escapeHtml(company.name)}" style="display:block;width:100%;height:auto;border:1px solid #d1d5db;margin-bottom:8px;" />`
+    ? `<img src="${escapeHtml(safeLetterheadSrc)}" alt="${escapeHtml(company.name)}" style="display:block;width:100%;max-height:46mm;height:auto;object-fit:contain;border:1px solid #d1d5db;margin-bottom:5px;" />`
     : `
-      <div style="border-bottom:2px solid #1f2937;padding-bottom:8px;margin-bottom:8px;">
+      <div style="border-bottom:2px solid #1e293b;padding-bottom:6px;margin-bottom:5px;">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:14px;">
           <div style="display:flex;align-items:center;gap:10px;">
-            <div style="width:52px;height:52px;border-radius:6px;overflow:hidden;background:#000;border:1px solid #d4a11e;">
+            <div style="width:48px;height:48px;border-radius:6px;overflow:hidden;background:#000;border:1px solid #d4a11e;">
               <img src="${escapeHtml(safeLogoSrc)}" alt="H.M TRADERS Logo" style="width:100%;height:100%;object-fit:cover;object-position:center;" />
             </div>
-            <div style="font-size:11px;color:#111827;">
+            <div style="font-size:10px;color:#111827;">
               <div>${escapeHtml(company.address)}</div>
               <div style="font-family:monospace;">${escapeHtml(company.phones)}</div>
               ${company.email ? `<div>${escapeHtml(company.email)}</div>` : ''}
             </div>
           </div>
-          <div style="font-size:28px;font-weight:800;color:#6D1B18;letter-spacing:-0.02em;">${escapeHtml(company.name)}</div>
+          <div style="font-size:26px;font-weight:800;color:#6D1B18;letter-spacing:-0.02em;">${escapeHtml(company.name)}</div>
         </div>
-        <div style="margin-top:4px;text-align:center;font-size:13px;font-weight:700;color:#111827;">${escapeHtml(company.tagline)}</div>
+        <div style="margin-top:3px;text-align:center;font-size:12px;font-weight:700;color:#111827;">${escapeHtml(company.tagline)}</div>
       </div>`;
 
   const rowsHtml = invoice.items
     .map((item, idx) => {
       const showUrdu = Boolean(item.urduName) && !item.productName.includes(item.urduName);
+      const rowBg = idx % 2 === 1 ? 'background:#f8fafc;' : 'background:#ffffff;';
       return `
-        <tr style="break-inside:avoid;page-break-inside:avoid;">
-          <td style="border:1px solid #1f2937;padding:2.8px 6px;text-align:center;font-size:10pt;line-height:1.2;white-space:nowrap;font-variant-numeric:tabular-nums;">${idx + 1}</td>
-          <td style="border:1px solid #1f2937;padding:2.8px 6px;text-align:left;font-size:10pt;line-height:1.2;word-break:break-word;">
-            <span>${escapeHtml(item.productName)}</span>${showUrdu ? ` <span dir="rtl" lang="ur" style="unicode-bidi:isolate;font-family:'Noto Sans Arabic',sans-serif;line-height:1.2;">${escapeHtml(item.urduName)}</span>` : ''}
+        <tr style="${rowBg}break-inside:avoid;page-break-inside:avoid;">
+          <td style="border:1px solid #94a3b8;padding:3.2px 5px;text-align:center;font-size:9.8px;line-height:1.2;white-space:nowrap;font-variant-numeric:tabular-nums;vertical-align:middle;">${idx + 1}</td>
+          <td style="border:1px solid #94a3b8;padding:3.2px 5px;text-align:left;font-size:9.8px;line-height:1.2;vertical-align:middle;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0;">
+              <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(item.productName)}</span>${showUrdu ? `<span dir="rtl" lang="ur" style="direction:rtl;unicode-bidi:isolate;font-family:'Noto Sans Arabic',sans-serif;line-height:1.2;white-space:nowrap;flex-shrink:0;">${escapeHtml(item.urduName)}</span>` : ''}
+            </div>
           </td>
-          <td style="border:1px solid #1f2937;padding:2.8px 6px;text-align:right;font-size:10pt;line-height:1.2;white-space:nowrap;font-variant-numeric:tabular-nums;">${Number(item.quantity) || 0}${item.unit ? ` <span style="font-size:8.5pt;color:#334155;">${escapeHtml(item.unit)}</span>` : ''}</td>
-          <td style="border:1px solid #1f2937;padding:2.8px 6px;text-align:right;font-size:10pt;line-height:1.2;white-space:nowrap;font-variant-numeric:tabular-nums;">${Number(item.rate) || 0}</td>
-          <td style="border:1px solid #1f2937;padding:2.8px 6px;text-align:right;font-size:10pt;line-height:1.2;white-space:nowrap;font-variant-numeric:tabular-nums;">${(Number(item.discountPercent) || 0) > 0 ? `${Number(item.discountPercent) || 0}%` : ''}</td>
-          <td style="border:1px solid #1f2937;padding:2.8px 6px;text-align:right;font-size:10pt;line-height:1.2;white-space:nowrap;font-variant-numeric:tabular-nums;">${formatFixedAmount(item.discount)}</td>
-          <td style="border:1px solid #1f2937;padding:2.8px 6px;text-align:right;font-size:10pt;line-height:1.2;white-space:nowrap;font-variant-numeric:tabular-nums;">${formatFixedAmount(item.amount)}</td>
+          <td style="border:1px solid #94a3b8;padding:3.2px 5px;text-align:right;font-size:9.8px;line-height:1.2;white-space:nowrap;font-variant-numeric:tabular-nums;vertical-align:middle;">${Number(item.quantity) || 0}${item.unit ? ` <span style="font-size:8px;color:#64748b;font-weight:400;">${escapeHtml(item.unit)}</span>` : ''}</td>
+          <td style="border:1px solid #94a3b8;padding:3.2px 5px;text-align:right;font-size:9.8px;line-height:1.2;white-space:nowrap;font-variant-numeric:tabular-nums;vertical-align:middle;">${Number(item.rate || 0).toFixed(2)}</td>
+          <td style="border:1px solid #94a3b8;padding:3.2px 5px;text-align:right;font-size:9.8px;line-height:1.2;white-space:nowrap;font-variant-numeric:tabular-nums;vertical-align:middle;">${Number(item.discountPercent) || 0}%</td>
+          <td style="border:1px solid #94a3b8;padding:3.2px 5px;text-align:right;font-size:9.8px;line-height:1.2;white-space:nowrap;font-variant-numeric:tabular-nums;vertical-align:middle;">${formatFixedAmount(item.discount)}</td>
+          <td style="border:1px solid #94a3b8;padding:3.2px 5px;text-align:right;font-size:9.8px;line-height:1.2;font-weight:700;white-space:nowrap;font-variant-numeric:tabular-nums;vertical-align:middle;">${formatFixedAmount(item.amount)}</td>
         </tr>`;
     })
     .join('');
 
+  const preparedName = company.preparedByName || 'FAIZAN GILLANI';
+  const preparedLabel = (company.preparedByLabel || 'PREPARED BY').toUpperCase();
+  const approvedName = company.approvedByName || 'MIAN ANAS SHAHBAZ MUNAWAR';
+  const approvedLabel = (company.approvedByLabel || 'APPROVED BY (CEO)').toUpperCase();
+
   return `
-    <div style="width:718px;box-sizing:border-box;background:#fff;color:#111827;padding:0;display:flex;flex-direction:column;font-family:'Public Sans','Noto Sans Arabic',system-ui,sans-serif;-webkit-print-color-adjust:exact;print-color-adjust:exact;">
+    <div style="width:733px;box-sizing:border-box;overflow:visible;background:#fff;color:#111827;padding:0;display:flex;flex-direction:column;font-family:'Public Sans','Noto Sans Arabic',system-ui,sans-serif;-webkit-print-color-adjust:exact;print-color-adjust:exact;">
       ${headerHtml}
-      <div style="margin-bottom:8px;display:flex;justify-content:space-between;align-items:flex-start;gap:16px;">
-        <div style="min-width:0;flex:1;">
-          <div style="font-size:15.5pt;font-weight:700;line-height:1.15;color:#111827;">Invoice</div>
-          <div style="margin-top:2px;font-size:10.5pt;font-weight:700;line-height:1.25;color:#111827;">${escapeHtml(invoice.customerName)}</div>
+      <div style="margin-bottom:5px;padding:4px 8px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:3px;display:flex;justify-content:space-between;align-items:center;gap:8px;box-sizing:border-box;">
+        <div style="min-width:0;flex:0 0 54%;padding-right:8px;box-sizing:border-box;">
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
+            <span style="font-size:13px;font-weight:800;line-height:1.15;letter-spacing:0.02em;text-transform:uppercase;color:#0f172a;">INVOICE</span>
+            <span style="display:inline-flex;align-items:center;border-radius:3px;background:#e2e8f0;padding:1px 6px;font-size:9px;font-weight:600;line-height:1.25;color:#334155;white-space:nowrap;">Account No: ${escapeHtml(invoice.customerAccountNo || '—')}</span>
+          </div>
+          <div style="margin-top:2px;font-size:11px;font-weight:700;line-height:1.2;color:#0f172a;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(invoice.customerName)}</div>
         </div>
-        <div style="display:grid;grid-template-columns:auto auto;column-gap:12px;row-gap:2px;font-size:10pt;line-height:1.2;color:#111827;flex-shrink:0;">
-          <strong>Inv No.</strong><span style="text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums;">${escapeHtml(invoice.invoiceNo)}</span>
-          <strong>Date</strong><span style="text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums;">${escapeHtml(formatInvoiceDate(invoice.date))}</span>
-          <strong>Term Days</strong><span style="text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums;">${Number(invoice.termsDays) || 0}</span>
-          <strong>Due Date</strong><span style="text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums;">${escapeHtml(formatInvoiceDate(invoice.dueDate))}</span>
-          <strong>Account No</strong><span style="text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums;">${escapeHtml(invoice.customerAccountNo || '—')}</span>
+        <div style="min-width:0;flex:0 0 46%;border-left:1px solid #cbd5e1;padding-left:10px;display:grid;grid-template-columns:auto 1fr auto 1fr;column-gap:8px;row-gap:2px;font-size:9.5px;line-height:1.25;color:#111827;align-items:center;box-sizing:border-box;">
+          <span style="font-weight:600;color:#475569;white-space:nowrap;">Inv No:</span>
+          <span style="font-weight:700;color:#0f172a;white-space:nowrap;font-variant-numeric:tabular-nums;">${escapeHtml(invoice.invoiceNo)}</span>
+          <span style="font-weight:600;color:#475569;white-space:nowrap;">Date:</span>
+          <span style="font-weight:700;color:#0f172a;white-space:nowrap;font-variant-numeric:tabular-nums;">${escapeHtml(formatInvoiceDate(invoice.date))}</span>
+          <span style="font-weight:600;color:#475569;white-space:nowrap;">Term Days:</span>
+          <span style="font-weight:700;color:#0f172a;white-space:nowrap;font-variant-numeric:tabular-nums;">${Number(invoice.termsDays) || 0}</span>
+          <span style="font-weight:600;color:#475569;white-space:nowrap;">Due Date:</span>
+          <span style="font-weight:700;color:#0f172a;white-space:nowrap;font-variant-numeric:tabular-nums;">${escapeHtml(formatInvoiceDate(invoice.dueDate))}</span>
         </div>
       </div>
 
-      <table style="width:100%;border-collapse:collapse;table-layout:fixed;font-size:10pt;line-height:1.2;color:#111827;">
+      <table style="width:100%;border-collapse:collapse;table-layout:fixed;font-size:9.8px;line-height:1.2;color:#111827;">
         <colgroup>
-          <col style="width:8%;" />
-          <col style="width:35%;" />
-          <col style="width:11.5%;" />
-          <col style="width:10%;" />
+          <col style="width:5.5%;" />
+          <col style="width:47.5%;" />
+          <col style="width:10.5%;" />
+          <col style="width:9.5%;" />
+          <col style="width:6.5%;" />
           <col style="width:8.5%;" />
-          <col style="width:13%;" />
-          <col style="width:14%;" />
+          <col style="width:12%;" />
         </colgroup>
         <thead style="display:table-header-group;">
-          <tr style="background:#f8fafc;">
-            <th style="border:1px solid #1f2937;padding:2.8px 6px;text-align:center;font-weight:700;white-space:nowrap;">SrNo</th>
-            <th style="border:1px solid #1f2937;padding:2.8px 6px;text-align:left;font-weight:700;white-space:nowrap;">Product Name</th>
-            <th style="border:1px solid #1f2937;padding:2.8px 6px;text-align:right;font-weight:700;white-space:nowrap;">Quantity</th>
-            <th style="border:1px solid #1f2937;padding:2.8px 6px;text-align:right;font-weight:700;white-space:nowrap;">Rate</th>
-            <th style="border:1px solid #1f2937;padding:2.8px 6px;text-align:right;font-weight:700;white-space:nowrap;">Dis %</th>
-            <th style="border:1px solid #1f2937;padding:2.8px 6px;text-align:right;font-weight:700;white-space:nowrap;">Discount</th>
-            <th style="border:1px solid #1f2937;padding:2.8px 6px;text-align:right;font-weight:700;white-space:nowrap;">Amount</th>
+          <tr style="background:#1e293b;color:#ffffff;">
+            <th style="border:1px solid #94a3b8;padding:3.6px 5px;text-align:center;font-size:9.5px;font-weight:700;white-space:nowrap;color:#ffffff;background:#1e293b;">SrNo</th>
+            <th style="border:1px solid #94a3b8;padding:3.6px 5px;text-align:left;font-size:9.5px;font-weight:700;white-space:nowrap;color:#ffffff;background:#1e293b;">Product Name</th>
+            <th style="border:1px solid #94a3b8;padding:3.6px 5px;text-align:right;font-size:9.5px;font-weight:700;white-space:nowrap;color:#ffffff;background:#1e293b;">Quantity</th>
+            <th style="border:1px solid #94a3b8;padding:3.6px 5px;text-align:right;font-size:9.5px;font-weight:700;white-space:nowrap;color:#ffffff;background:#1e293b;">Rate</th>
+            <th style="border:1px solid #94a3b8;padding:3.6px 5px;text-align:right;font-size:9.5px;font-weight:700;white-space:nowrap;color:#ffffff;background:#1e293b;">Dis %</th>
+            <th style="border:1px solid #94a3b8;padding:3.6px 5px;text-align:right;font-size:9.5px;font-weight:700;white-space:nowrap;color:#ffffff;background:#1e293b;">Discount</th>
+            <th style="border:1px solid #94a3b8;padding:3.6px 5px;text-align:right;font-size:9.5px;font-weight:700;white-space:nowrap;color:#ffffff;background:#1e293b;">Amount</th>
           </tr>
         </thead>
         <tbody>${rowsHtml}</tbody>
       </table>
 
-      <div style="margin-top:10px;break-inside:avoid;page-break-inside:avoid;">
-        <div style="margin-left:auto;width:58%;font-size:10pt;line-height:1.25;">
-          <div style="display:flex;justify-content:flex-end;gap:16px;padding-bottom:2px;">
-            <span style="font-weight:500;">Sub Total:</span>
-            <span style="min-width:105px;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums;">${formatFixedAmount(invoice.subTotal)}</span>
+      <div style="margin-top:4px;display:flex;align-items:flex-start;justify-content:space-between;gap:12px;break-inside:avoid;page-break-inside:avoid;">
+        <div style="min-width:0;flex:0 0 68%;">
+          <div style="margin-bottom:10px;border-left:2px solid #64748b;background:#f8fafc;padding:3px 6px;font-size:8px;line-height:1.3;color:#334155;">
+            <strong style="margin-right:4px;color:#0f172a;">Total in Words:</strong>${escapeHtml(numberToWords(invoice.total))}
+          </div>
+          ${
+            invoice.notes
+              ? `<p style="margin:0 0 8px 0;font-size:8px;line-height:1.25;color:#475569;"><strong style="color:#0f172a;margin-right:4px;">Remarks:</strong>${escapeHtml(invoice.notes)}</p>`
+              : ''
+          }
+          <div style="display:flex;align-items:flex-end;gap:28px;">
+            <div style="min-width:110px;">
+              <div style="border-bottom:1px solid #475569;padding-bottom:2px;text-align:center;font-size:8px;font-weight:700;line-height:1.2;text-transform:uppercase;color:#0f172a;">${escapeHtml(preparedName)}</div>
+              <div style="padding-top:2px;text-align:center;font-size:7px;font-weight:600;line-height:1.2;letter-spacing:0.03em;text-transform:uppercase;color:#64748b;">${escapeHtml(preparedLabel)}</div>
+            </div>
+            <div style="min-width:145px;">
+              <div style="border-bottom:1px solid #475569;padding-bottom:2px;text-align:center;font-size:8px;font-weight:700;line-height:1.2;text-transform:uppercase;color:#0f172a;">${escapeHtml(approvedName)}</div>
+              <div style="padding-top:2px;text-align:center;font-size:7px;font-weight:600;line-height:1.2;letter-spacing:0.03em;text-transform:uppercase;color:#64748b;">${escapeHtml(approvedLabel)}</div>
+            </div>
+          </div>
+        </div>
+
+        <div style="min-width:0;flex:0 0 calc(32% - 12px);border:1px solid #94a3b8;border-radius:3px;overflow:hidden;box-sizing:border-box;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 8px;font-size:9.5px;line-height:1.25;color:#111827;">
+            <span style="font-weight:600;color:#334155;">Sub Total</span>
+            <span style="font-weight:700;white-space:nowrap;font-variant-numeric:tabular-nums;">${formatFixedAmount(invoice.subTotal)}</span>
           </div>
           ${
             invoice.totalDiscount > 0
-              ? `<div style="display:flex;justify-content:flex-end;gap:16px;padding-bottom:2px;">
-                  <span style="font-weight:500;">Discount:</span>
-                  <span style="min-width:105px;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums;">-${formatFixedAmount(invoice.totalDiscount)}</span>
+              ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;border-top:1px solid #e2e8f0;padding:4px 8px;font-size:9.5px;line-height:1.25;color:#111827;">
+                  <span style="font-weight:600;color:#334155;">Discount</span>
+                  <span style="font-weight:700;white-space:nowrap;font-variant-numeric:tabular-nums;">-${formatFixedAmount(invoice.totalDiscount)}</span>
                 </div>`
               : ''
           }
-          <div style="border-top:1px solid #1f2937;"></div>
-          <div style="display:flex;justify-content:flex-end;gap:16px;padding:4px 0;font-size:11.5pt;font-weight:700;">
-            <span>Total:</span>
-            <span style="min-width:105px;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums;">Rs. ${formatFixedAmount(invoice.total)}</span>
-          </div>
-          <div style="border-top:1px solid #1f2937;"></div>
-        </div>
-
-        <p style="margin:6px 0 0 0;font-size:9.5pt;line-height:1.3;">
-          <strong style="margin-right:6px;">Total in Words:</strong>${escapeHtml(invoice.totalInWords)}
-        </p>
-        ${
-          invoice.notes
-            ? `<p style="margin:4px 0 0 0;font-size:9pt;line-height:1.25;color:#334155;"><strong style="color:#111827;margin-right:4px;">Remarks:</strong>${escapeHtml(invoice.notes)}</p>`
-            : ''
-        }
-      </div>
-
-      <div style="margin-top:28px;break-inside:avoid;page-break-inside:avoid;">
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:40px;">
-          <div>
-            <div style="min-height:18px;padding-bottom:2px;text-align:center;font-size:9.5pt;font-weight:700;text-transform:uppercase;">${escapeHtml(company.preparedByName)}</div>
-            <div style="border-top:1px solid #1f2937;padding-top:2px;text-align:center;font-size:9.5pt;font-weight:700;">${escapeHtml(company.preparedByLabel)}</div>
-          </div>
-          <div>
-            <div style="min-height:18px;padding-bottom:2px;text-align:center;font-size:9.5pt;font-weight:700;text-transform:uppercase;">${escapeHtml(company.approvedByName)}</div>
-            <div style="border-top:1px solid #1f2937;padding-top:2px;text-align:center;font-size:9.5pt;font-weight:700;">${escapeHtml(company.approvedByLabel)}</div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;background:#1e293b;color:#ffffff;padding:6px 8px;font-size:10px;font-weight:700;line-height:1.2;">
+            <span>Total</span>
+            <span style="white-space:nowrap;font-variant-numeric:tabular-nums;">Rs. ${formatFixedAmount(invoice.total)}</span>
           </div>
         </div>
-        <div style="margin-top:16px;border-top:1px solid #1f2937;"></div>
       </div>
     </div>
   `;
@@ -385,7 +402,8 @@ async function renderInvoicesToPdf(invoices: Invoice[], company: CompanyProfile)
   host.style.position = 'fixed';
   host.style.left = '-10000px';
   host.style.top = '0';
-  host.style.width = '718px';
+  host.style.width = '733px';
+  host.style.overflow = 'visible';
   host.style.background = '#ffffff';
   host.style.zIndex = '-1';
   host.setAttribute('aria-hidden', 'true');
@@ -395,7 +413,7 @@ async function renderInvoicesToPdf(invoices: Invoice[], company: CompanyProfile)
     for (let i = 0; i < invoices.length; i++) {
       host.innerHTML = buildStandaloneInvoiceSheetHtml(invoices[i], company);
       const sheetEl = host.firstElementChild as HTMLElement;
-      const { dataUrl, width, height } = await captureElementPng(sheetEl, { targetWidthPx: 718 });
+      const { dataUrl, width, height } = await captureElementPng(sheetEl, { targetWidthPx: 733 });
       await addImageFullWidthA4(pdf, dataUrl, width, height, i === 0, A4_PRINT_MARGINS);
     }
   } finally {

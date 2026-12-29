@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { numberToWords } from './numberToWords';
+import { buildStandaloneInvoiceSheetHtml } from './pdfExport';
 import {
   buildPartyLedger,
   calculateDiscountAmount,
@@ -26,17 +27,25 @@ import {
   saveProduct,
 } from '../store/stateActions';
 
-test('numberToWords matches exact H.M TRADERS PDF format and edge cases', () => {
+test('numberToWords outputs Pakistani currency Title Case wording', () => {
+  assert.equal(
+    numberToWords(16357.5),
+    'Sixteen Thousand Three Hundred Fifty-Seven Rupees and Fifty Paisa Only.',
+  );
   assert.equal(
     numberToWords(113592.5),
-    'One Hundred Thirteen Thousand Five Hundred Ninety-two Point Five Only.',
+    'One Hundred Thirteen Thousand Five Hundred Ninety-Two Rupees and Fifty Paisa Only.',
   );
-  assert.equal(numberToWords(0), 'Zero Only.');
-  assert.equal(numberToWords(19), 'Nineteen Only.');
-  assert.equal(numberToWords(100), 'One Hundred Only.');
-  assert.equal(numberToWords(1005), 'One Thousand Five Only.');
-  assert.equal(numberToWords(2500000), 'Two Million Five Hundred Thousand Only.');
-  assert.equal(numberToWords(125.25), 'One Hundred Twenty-five Point Two Five Only.');
+  assert.equal(numberToWords(0), 'Zero Rupees Only.');
+  assert.equal(numberToWords(1), 'One Rupee Only.');
+  assert.equal(numberToWords(19), 'Nineteen Rupees Only.');
+  assert.equal(numberToWords(100), 'One Hundred Rupees Only.');
+  assert.equal(numberToWords(1005), 'One Thousand Five Rupees Only.');
+  assert.equal(numberToWords(2500000), 'Two Million Five Hundred Thousand Rupees Only.');
+  assert.equal(
+    numberToWords(125.25),
+    'One Hundred Twenty-Five Rupees and Twenty-Five Paisa Only.',
+  );
 });
 
 test('calculateLineAmount and calculateDiscountAmount compute exact totals', () => {
@@ -96,9 +105,123 @@ test('seed data includes exact Inv No. 11 for Raees Treaders totaling 113,592.50
   assert.equal(inv.total, 113592.5);
   assert.equal(
     inv.totalInWords,
-    'One Hundred Thirteen Thousand Five Hundred Ninety-two Point Five Only.',
+    'One Hundred Thirteen Thousand Five Hundred Ninety-Two Rupees and Fifty Paisa Only.',
   );
   assert.equal(seed.company.preparedByName, 'MIAN ANAS SHAHBAZ MUNAWAR');
+});
+
+test('A4 invoice PDF HTML matches reference layout for 8-item (Inv #5950) and 25-item invoices', () => {
+  const seed = createSeedState(new Date('2026-12-29T10:00:00Z'));
+  const cleanCompany = {
+    ...seed.company,
+    preparedByName: 'FAIZAN GILLANI',
+    approvedByName: 'MIAN ANAS SHAHBAZ MUNAWAR',
+    preparedByLabel: 'PREPARED BY',
+    approvedByLabel: 'APPROVED BY (CEO)',
+  };
+
+  const eightItems = [
+    { name: 'ELBOW REDUCER 50x32 (32)', urdu: 'ایلبو', qty: 75, rate: 36.9 },
+    { name: 'DOUBLE ELBOW 25x½" (25)', urdu: 'ایلبو ڈبل ایلبو', qty: 100, rate: 21.78 },
+    { name: 'SOCKET 40mm (32)', urdu: 'ساکٹ', qty: 50, rate: 27.06 },
+    { name: 'SOCKET 40mm (25)', urdu: 'ساکٹ', qty: 50, rate: 17.82 },
+    { name: 'SOCKET 40mm (40)', urdu: 'ساکٹ', qty: 12, rate: 60 },
+    { name: 'PVC Elbow 1" × 1/2" (25x1/2)', urdu: 'ایلبو', qty: 50, rate: 116.82 },
+    { name: 'TEE 25mm (32)', urdu: 'ٹی', qty: 25, rate: 40.92 },
+    { name: 'TEE REDUCER 25x32 (25)', urdu: 'براس ٹی', qty: 25, rate: 63.36 },
+  ].map((row, idx) => ({
+    id: `li_${idx + 1}`,
+    productId: `p_${idx + 1}`,
+    productName: row.name,
+    urduName: row.urdu,
+    unit: 'Pcs',
+    quantity: row.qty,
+    rate: row.rate,
+    taxPercent: 0,
+    discountPercent: 0,
+    discount: 0,
+    amount: Math.round(row.qty * row.rate * 100) / 100,
+  }));
+
+  const inv8Total = eightItems.reduce((sum, i) => sum + i.amount, 0);
+  assert.equal(inv8Total, 16357.5);
+
+  const html8 = buildStandaloneInvoiceSheetHtml(
+    {
+      id: 'inv_5950',
+      invoiceNo: '5950',
+      customerId: 'cust_002',
+      customerAccountNo: '002',
+      customerName: 'Sher-e-Rabani Sanitary Store',
+      customerPhone: '',
+      customerAddress: '',
+      date: '2026-12-29',
+      termsDays: 0,
+      dueDate: '2026-12-29',
+      items: eightItems,
+      subTotal: inv8Total,
+      totalDiscount: 0,
+      totalTax: 0,
+      total: inv8Total,
+      totalInWords: 'stale legacy text should be ignored',
+      notes: '',
+      createdAt: '2026-12-29T10:00:00.000Z',
+    },
+    cleanCompany,
+  );
+
+  // Column widths, header/total theme, metadata badge, 2-decimal rates, 0% discount, words, signatures
+  for (const w of ['5.5%', '47.5%', '10.5%', '9.5%', '6.5%', '8.5%', '12%']) {
+    assert.ok(html8.includes(`width:${w};`), `Missing column width ${w}`);
+  }
+  assert.ok(html8.includes('Account No: 002'));
+  assert.ok(html8.includes('max-height:46mm'));
+  assert.ok(html8.includes('background:#1e293b'));
+  assert.ok(html8.includes('overflow:visible'));
+  assert.ok(html8.includes('>36.90<'));
+  assert.ok(html8.includes('>60.00<'));
+  assert.ok(html8.includes('>0%<'));
+  assert.ok(html8.includes('16,357.50'));
+  assert.ok(
+    html8.includes('Sixteen Thousand Three Hundred Fifty-Seven Rupees and Fifty Paisa Only.'),
+  );
+  assert.ok(html8.includes('FAIZAN GILLANI'));
+  assert.ok(html8.includes('APPROVED BY (CEO)'));
+  assert.ok(!html8.includes('A4 Compact Layout'));
+  assert.equal((html8.match(/<tr style="[^"]*break-inside:avoid/g) ?? []).length, 8);
+
+  // 25-item single-page check
+  const items25 = Array.from({ length: 25 }, (_, idx) => ({
+    ...eightItems[idx % eightItems.length],
+    id: `li25_${idx + 1}`,
+  }));
+  const total25 = Math.round(items25.reduce((sum, i) => sum + i.amount, 0) * 100) / 100;
+  const html25 = buildStandaloneInvoiceSheetHtml(
+    {
+      id: 'inv_25',
+      invoiceNo: '5951',
+      customerId: 'cust_002',
+      customerAccountNo: '002',
+      customerName: 'Sher-e-Rabani Sanitary Store',
+      customerPhone: '',
+      customerAddress: '',
+      date: '2026-12-29',
+      termsDays: 0,
+      dueDate: '2026-12-29',
+      items: items25,
+      subTotal: total25,
+      totalDiscount: 0,
+      totalTax: 0,
+      total: total25,
+      totalInWords: numberToWords(total25),
+      notes: '',
+      createdAt: '2026-12-29T10:00:00.000Z',
+    },
+    cleanCompany,
+  );
+  assert.equal((html25.match(/<tr style="[^"]*break-inside:avoid/g) ?? []).length, 25);
+  assert.ok(html25.includes('white-space:nowrap;overflow:hidden') || html25.includes('overflow:hidden;text-overflow:ellipsis;white-space:nowrap'));
+  assert.ok(!html25.includes('A4 Compact Layout'));
 });
 
 test('creating and deleting invoice deducts and restores stock accurately', () => {
