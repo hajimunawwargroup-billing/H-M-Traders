@@ -25,11 +25,13 @@ import { buildProductsCsv, triggerFileDownload } from '../utils/exportBackup';
 import { buildInventoryWorkbook, downloadWorkbook } from '../utils/excelExport';
 import { isQuantityTracked } from '../utils/wholesaleProduct';
 import { UrduText } from './UrduText';
+import { ApprovalBadge, RolePill } from './ApprovalBadge';
 
 interface InventoryViewProps {
   products: Product[];
   suppliers?: Party[];
   accessMode?: AppAccessMode;
+  userRole?: import('../types/models').UserRole;
   initialLowStockOnly?: boolean;
   onAddProduct: () => void;
   onImportProducts: () => void;
@@ -49,6 +51,7 @@ export function InventoryView({
   products,
   suppliers = [],
   accessMode = 'owner',
+  userRole,
   initialLowStockOnly = false,
   onAddProduct,
   onImportProducts,
@@ -61,7 +64,7 @@ export function InventoryView({
   onRestockProduct,
   onRestockAllLowStock,
 }: InventoryViewProps) {
-  const perms = getRolePermissions(accessMode);
+  const perms = getRolePermissions(accessMode, undefined, userRole);
   const [search, setSearch] = useState('');
   const [brandFilter, setBrandFilter] = useState<'All' | string>('All');
   const [categoryFilter, setCategoryFilter] = useState<'All' | ProductCategory>('All');
@@ -236,14 +239,16 @@ export function InventoryView({
               </button>
             </>
           )}
-          <button
-            type="button"
-            onClick={onAddProduct}
-            className="inline-flex items-center justify-center gap-1.5 rounded-md bg-blue-700 px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 whitespace-nowrap sm:text-sm"
-          >
-            <Plus className="h-4 w-4" aria-hidden="true" />
-            Add Product
-          </button>
+          {perms.canCreateProduct && (
+            <button
+              type="button"
+              onClick={onAddProduct}
+              className="inline-flex items-center justify-center gap-1.5 rounded-md bg-blue-700 px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 whitespace-nowrap sm:text-sm"
+            >
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              Add Product
+            </button>
+          )}
         </div>
       </div>
 
@@ -687,8 +692,14 @@ export function InventoryView({
                             </div>
                           )}
                           {product.createdByName && (
-                            <div className="mt-0.5 text-[11px] font-normal text-slate-500 dark:text-slate-400">
-                              by {product.createdByName}
+                            <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                              <span>by {product.createdByName}</span>
+                              {product.createdByRole && <RolePill role={product.createdByRole} />}
+                              <ApprovalBadge
+                                status={product.approvalStatus}
+                                rejectionReason={product.rejectionReason}
+                                compact
+                              />
                             </div>
                           )}
                         </div>

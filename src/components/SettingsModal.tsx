@@ -21,7 +21,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import type { AppState, CompanyProfile, UserProfile } from '../types/models';
+import type { AppState, CompanyProfile, StaffDepartmentRole, UserProfile } from '../types/models';
 import { HOSTING_METADATA } from '../firebase';
 import { DEFAULT_LETTERHEAD_PATH, DEFAULT_LOGO_PATH } from '../store/seedData';
 import {
@@ -31,6 +31,7 @@ import {
   reauthenticateCurrentUser,
   sendPasswordReset,
   setStaffActiveStatus,
+  setStaffDepartmentRole,
   setStaffViewAllPermission,
 } from '../store/firebaseUsers';
 import {
@@ -40,6 +41,8 @@ import {
   isValidPin,
   normalizeMaxStaffDiscount,
 } from '../utils/accessControl';
+import { isStaffRole } from '../utils/adminWhitelist';
+import { RolePill } from './ApprovalBadge';
 import {
   validateFirestoreBackupJson,
   type ValidatedBackupResult,
@@ -96,6 +99,7 @@ export function SettingsModal({
   const [staffName, setStaffName] = useState('');
   const [staffEmail, setStaffEmail] = useState('');
   const [staffPassword, setStaffPassword] = useState('');
+  const [staffRole, setStaffRole] = useState<StaffDepartmentRole>('shop');
   const [staffBusy, setStaffBusy] = useState(false);
   const [staffActionUid, setStaffActionUid] = useState<string | null>(null);
   const [staffMessage, setStaffMessage] = useState('');
@@ -111,7 +115,7 @@ export function SettingsModal({
   const [wipeConfirmText, setWipeConfirmText] = useState('');
   const [wipeBusy, setWipeBusy] = useState(false);
 
-  const isCloudAdmin = Boolean(cloudUser && activeWorkspaceId && userProfile?.role !== 'staff');
+  const isCloudAdmin = Boolean(cloudUser && activeWorkspaceId && userProfile?.role === 'admin');
   const needsPasswordForReauth = hasPasswordProvider(cloudUser);
 
   const loadUsers = useCallback(async () => {
@@ -283,18 +287,35 @@ export function SettingsModal({
         name: staffName,
         email: staffEmail,
         password: staffPassword,
+        role: staffRole,
         workspaceId: activeWorkspaceId,
       });
       setStaffName('');
       setStaffEmail('');
       setStaffPassword('');
-      setStaffMessage(`Staff account created for ${created.name} (${created.email}). Your Admin session stayed signed in.`);
+      setStaffRole('shop');
+      setStaffMessage(`Staff account created for ${created.name} (${created.email}) as ${created.role.toUpperCase()}. Your Admin session stayed signed in.`);
       onToast(`Created Staff account: ${created.email}`);
       await loadUsers();
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : 'Could not create Staff account.');
     } finally {
       setStaffBusy(false);
+    }
+  };
+
+  const handleChangeStaffRole = async (target: UserProfile, nextRole: StaffDepartmentRole) => {
+    if (target.role === 'admin' || target.role === nextRole) return;
+    setUploadError('');
+    setStaffActionUid(target.uid);
+    try {
+      await setStaffDepartmentRole(target.uid, nextRole);
+      onToast(`${target.name} moved to ${nextRole.toUpperCase()} department`);
+      await loadUsers();
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : 'Could not update staff department.');
+    } finally {
+      setStaffActionUid(null);
     }
   };
 
@@ -376,7 +397,7 @@ export function SettingsModal({
       aria-modal="true"
       aria-labelledby="settings-modal-title"
     >
-      <div className="flex max-h-[92vh] w-full max-w-2xl flex-col rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+      <div className="flex max-h-[92dvh] w-full max-w-2xl flex-col rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4 dark:border-slate-800">
           <div>
@@ -729,15 +750,14 @@ export function SettingsModal({
                   Role-Based Access Control (Firebase Auth + Firestore Rules)
                 </div>
                 <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
-                  Staff accounts can create sales bills (up to{' '}
+                  Assign every staff login to <strong>Market</strong>, <strong>Office</strong>, or{' '}
+                  <strong>Shop</strong>. Entries submitted by staff wait in the Admin{' '}
+                  <strong>Pending Approvals Queue</strong>. Maximum billing discount for staff is{' '}
                   <strong className="text-slate-900 dark:text-slate-200">
-                    {normalizeMaxStaffDiscount(company.maxStaffDiscountPercent)}% max discount
+                    {normalizeMaxStaffDiscount(company.maxStaffDiscountPercent)}%
                   </strong>
-                  ), record Stock-In purchases, process returns, and collect receipts. By default,
-                  every Staff user sees only records attributed to them (
-                  <span className="font-mono text-[11px]">createdBy</span>). Admins can grant{' '}
-                  <strong>View All Billing</strong> per user below, while Purchases, Expenses, Cost
-                  Prices, and Profit remain strictly Admin-only.
+                  . Deleting any record is strictly <strong>Admin-only</strong> (enforced in UI and
+                  Firestore Security Rules).
                 </p>
               </div>
 
@@ -767,7 +787,7 @@ export function SettingsModal({
                       <UserPlus className="h-4 w-4 text-blue-700 dark:text-blue-400" aria-hidden="true" />
                       Create New Staff Account (Admin stays logged in)
                     </div>
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
                       <div>
                         <label htmlFor="staff-name" className="mb-1 block text-xs text-slate-600 dark:text-slate-400">
                           Full Name
@@ -780,6 +800,21 @@ export function SettingsModal({
                           placeholder="e.g. Bilal Ahmed"
                           className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                         />
+                      </div>
+                      <div>
+                        <label htmlFor="staff-role" className="mb-1 block text-xs text-slate-600 dark:text-slate-400">
+                          Department Role
+                        </label>
+                        <select
+                          id="staff-role"
+                          value={staffRole}
+                          onChange={(e) => setStaffRole(e.target.value as StaffDepartmentRole)}
+                          className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 focus:border-blue-700 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                        >
+                          <option value="shop">Shop Staff (Counter)</option>
+                          <option value="market">Market Staff (Field)</option>
+                          <option value="office">Office Staff (Back Office)</option>
+                        </select>
                       </div>
                       <div>
                         <label htmlFor="staff-email" className="mb-1 block text-xs text-slate-600 dark:text-slate-400">
@@ -863,16 +898,8 @@ export function SettingsModal({
                                   <span className="font-semibold text-slate-900 dark:text-slate-100">
                                     {u.name}
                                   </span>
-                                  <span
-                                    className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
-                                      u.role === 'admin'
-                                        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300'
-                                        : 'bg-blue-100 text-blue-800 dark:bg-blue-950/70 dark:text-blue-300'
-                                    }`}
-                                  >
-                                    {u.role}
-                                  </span>
-                                  {u.role === 'staff' && (
+                                  <RolePill role={u.role} />
+                                  {isStaffRole(u.role) && (
                                     <span
                                       className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
                                         canViewAll
@@ -893,8 +920,24 @@ export function SettingsModal({
                                   {u.email}
                                 </div>
                               </div>
-                              {u.role === 'staff' && (
+                              {isStaffRole(u.role) && (
                                 <div className="flex flex-wrap items-center gap-1.5">
+                                  <select
+                                    aria-label={`Change department for ${u.name}`}
+                                    disabled={rowBusy}
+                                    value={u.role === 'staff' ? 'shop' : u.role}
+                                    onChange={(e) =>
+                                      void handleChangeStaffRole(
+                                        u,
+                                        e.target.value as StaffDepartmentRole,
+                                      )
+                                    }
+                                    className="rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                                  >
+                                    <option value="shop">Shop</option>
+                                    <option value="market">Market</option>
+                                    <option value="office">Office</option>
+                                  </select>
                                   <button
                                     type="button"
                                     disabled={rowBusy}

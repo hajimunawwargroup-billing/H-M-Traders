@@ -32,7 +32,22 @@ export type PaymentMode = 'Cash' | 'Bank Transfer' | 'Cheque';
 
 export type AppAccessMode = 'owner' | 'staff';
 
-export type UserRole = 'admin' | 'staff';
+export type StaffDepartmentRole = 'market' | 'office' | 'shop' | 'staff';
+
+export type UserRole = 'admin' | StaffDepartmentRole;
+
+export type ApprovalStatus = 'pending' | 'approved' | 'rejected';
+
+export interface ApprovalMeta {
+  createdBy?: string;
+  createdByName?: string;
+  createdByRole?: UserRole;
+  approvalStatus?: ApprovalStatus;
+  approvedBy?: string;
+  approvedByName?: string;
+  approvedAt?: string;
+  rejectionReason?: string;
+}
 
 export interface UserProfile {
   uid: string;
@@ -49,6 +64,7 @@ export interface UserProfile {
 export interface AuditActor {
   uid: string;
   name: string;
+  role?: UserRole;
 }
 
 export interface SyncErrorEntry {
@@ -137,6 +153,12 @@ export interface Product {
   thumbnailDataUrl?: string;
   createdBy?: string;
   createdByName?: string;
+  createdByRole?: UserRole;
+  approvalStatus?: ApprovalStatus;
+  approvedBy?: string;
+  approvedByName?: string;
+  approvedAt?: string;
+  rejectionReason?: string;
   updatedAt: string;
 }
 
@@ -157,6 +179,12 @@ export interface Party {
   notes?: string;
   createdBy?: string;
   createdByName?: string;
+  createdByRole?: UserRole;
+  approvalStatus?: ApprovalStatus;
+  approvedBy?: string;
+  approvedByName?: string;
+  approvedAt?: string;
+  rejectionReason?: string;
   createdAt: string;
 }
 
@@ -195,6 +223,12 @@ export interface Invoice {
   notes: string;
   createdBy?: string;
   createdByName?: string;
+  createdByRole?: UserRole;
+  approvalStatus?: ApprovalStatus;
+  approvedBy?: string;
+  approvedByName?: string;
+  approvedAt?: string;
+  rejectionReason?: string;
   createdAt: string;
 }
 
@@ -212,6 +246,12 @@ export interface SalesReturn {
   total: number;
   createdBy?: string;
   createdByName?: string;
+  createdByRole?: UserRole;
+  approvalStatus?: ApprovalStatus;
+  approvedBy?: string;
+  approvedByName?: string;
+  approvedAt?: string;
+  rejectionReason?: string;
   createdAt: string;
 }
 
@@ -230,6 +270,12 @@ export interface Purchase {
   notes: string;
   createdBy?: string;
   createdByName?: string;
+  createdByRole?: UserRole;
+  approvalStatus?: ApprovalStatus;
+  approvedBy?: string;
+  approvedByName?: string;
+  approvedAt?: string;
+  rejectionReason?: string;
   createdAt: string;
 }
 
@@ -246,6 +292,12 @@ export interface Payment {
   notes: string;
   createdBy?: string;
   createdByName?: string;
+  createdByRole?: UserRole;
+  approvalStatus?: ApprovalStatus;
+  approvedBy?: string;
+  approvedByName?: string;
+  approvedAt?: string;
+  rejectionReason?: string;
   createdAt: string;
 }
 
@@ -266,6 +318,12 @@ export interface Cheque {
   clearedPaymentId?: string;
   createdBy?: string;
   createdByName?: string;
+  createdByRole?: UserRole;
+  approvalStatus?: ApprovalStatus;
+  approvedBy?: string;
+  approvedByName?: string;
+  approvedAt?: string;
+  rejectionReason?: string;
   createdAt: string;
 }
 
@@ -279,6 +337,12 @@ export interface Expense {
   description: string;
   createdBy?: string;
   createdByName?: string;
+  createdByRole?: UserRole;
+  approvalStatus?: ApprovalStatus;
+  approvedBy?: string;
+  approvedByName?: string;
+  approvedAt?: string;
+  rejectionReason?: string;
   createdAt: string;
 }
 

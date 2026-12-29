@@ -9,6 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import type { UserProfile } from '../types/models';
+import { getRoleDisplayLabel } from '../utils/adminWhitelist';
 import {
   changeCurrentUserPassword,
   hasPasswordProvider,
@@ -62,18 +63,17 @@ export function AuthAccountModal({
   if (!open || !cloudUser) return null;
 
   const canChangePassword = hasPasswordProvider(cloudUser);
-  const roleLabel =
-    userProfile?.role === 'admin'
-      ? 'Admin'
-      : userProfile?.role === 'staff'
-        ? 'Staff'
-        : 'Pending';
+  const roleLabel = userProfile ? getRoleDisplayLabel(userProfile.role) : 'Pending';
   const roleBadgeClass =
     userProfile?.role === 'admin'
       ? 'bg-emerald-100 text-emerald-900 dark:bg-emerald-950/70 dark:text-emerald-300'
-      : userProfile?.role === 'staff'
-        ? 'bg-amber-100 text-amber-900 dark:bg-amber-950/70 dark:text-amber-300'
-        : 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200';
+      : userProfile?.role === 'market'
+        ? 'bg-purple-100 text-purple-900 dark:bg-purple-950/70 dark:text-purple-300'
+        : userProfile?.role === 'office'
+          ? 'bg-sky-100 text-sky-900 dark:bg-sky-950/70 dark:text-sky-300'
+          : userProfile
+            ? 'bg-amber-100 text-amber-900 dark:bg-amber-950/70 dark:text-amber-300'
+            : 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200';
 
   const handleSendPasswordReset = async () => {
     setError('');

@@ -34,6 +34,7 @@ import { buildInvoicesCsv, triggerFileDownload } from '../utils/exportBackup';
 import { downloadCombinedInvoicesPdf } from '../utils/pdfExport';
 import { InvoiceBuilder } from './InvoiceBuilder';
 import { InvoicePrintView } from './InvoicePrintView';
+import { ApprovalBadge, RolePill } from './ApprovalBadge';
 
 export type SalesSubView = 'list' | 'new' | 'edit' | 'preview';
 
@@ -42,6 +43,7 @@ interface SalesViewProps {
   selectedInvoiceId: string | null;
   initialCustomerId?: string | null;
   accessMode?: AppAccessMode;
+  userRole?: import('../types/models').UserRole;
   company: CompanyProfile;
   invoices: Invoice[];
   salesReturns: SalesReturn[];
@@ -64,6 +66,7 @@ export function SalesView({
   selectedInvoiceId,
   initialCustomerId,
   accessMode = 'owner',
+  userRole,
   company,
   invoices,
   salesReturns,
@@ -80,7 +83,7 @@ export function SalesView({
   onOpenSendQueue,
   onToast,
 }: SalesViewProps) {
-  const perms = getRolePermissions(accessMode);
+  const perms = getRolePermissions(accessMode, company.maxStaffDiscountPercent, userRole);
   const [search, setSearch] = useState('');
   const [staffFilter, setStaffFilter] = useState('all');
   const [listTab, setListTab] = useState<'invoices' | 'returns'>('invoices');
@@ -486,10 +489,18 @@ export function SalesView({
                           </button>
                         </td>
                         <td className="px-4 py-3 font-medium text-slate-900 dark:text-slate-100">
-                          <div>{inv.customerName}</div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span>{inv.customerName}</span>
+                            <ApprovalBadge
+                              status={inv.approvalStatus}
+                              rejectionReason={inv.rejectionReason}
+                              compact
+                            />
+                          </div>
                           {inv.createdByName && (
-                            <div className="mt-0.5 text-[11px] font-normal text-slate-500 dark:text-slate-400">
-                              by {inv.createdByName}
+                            <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                              <span>by {inv.createdByName}</span>
+                              {inv.createdByRole && <RolePill role={inv.createdByRole} />}
                             </div>
                           )}
                         </td>
@@ -542,15 +553,17 @@ export function SalesView({
                                 <Pencil className="h-4 w-4" />
                               </button>
                             )}
-                            <button
-                              type="button"
-                              onClick={() => onOpenReturnModal(inv)}
-                              aria-label={`Record return for invoice ${inv.invoiceNo}`}
-                              title="Record Sales Return"
-                              className="rounded p-1.5 text-slate-500 hover:bg-amber-50 hover:text-amber-700 dark:text-slate-400 dark:hover:bg-amber-950/60 dark:hover:text-amber-400"
-                            >
-                              <RotateCcw className="h-4 w-4" />
-                            </button>
+                            {perms.canRecordReturn && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenReturnModal(inv)}
+                                aria-label={`Record return for invoice ${inv.invoiceNo}`}
+                                title="Record Sales Return"
+                                className="rounded p-1.5 text-slate-500 hover:bg-amber-50 hover:text-amber-700 dark:text-slate-400 dark:hover:bg-amber-950/60 dark:hover:text-amber-400"
+                              >
+                                <RotateCcw className="h-4 w-4" />
+                              </button>
+                            )}
                             {perms.canDeleteRecords && (
                               <button
                                 type="button"

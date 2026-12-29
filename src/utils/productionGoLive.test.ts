@@ -5,11 +5,15 @@ import path from 'node:path';
 import type { UserProfile } from '../types/models';
 import {
   canUserReadRecord,
+  countPendingApprovals,
   extractDistinctCreators,
+  getEffectiveApprovalStatus,
   getRolePermissions,
   resolveEffectiveAccessMode,
 } from './accessControl';
 import {
+  getRoleDisplayLabel,
+  isStaffRole,
   isSubAdminEmail,
   isWhitelistedAdminEmail,
   resolveUserRole,
@@ -30,6 +34,7 @@ import {
   recordPayment,
   saveParty,
   saveProduct,
+  setRecordApprovalStatus,
 } from '../store/stateActions';
 
 const ADMIN_ACTOR = { uid: 'admin_uid_1', name: 'Mian Anas' };
@@ -471,5 +476,120 @@ test('Go-Live QA 5: Demo-data cleanup & firestore.rules security assertions', ()
   assert.match(rulesText, /match \/productCosts\/\{productId\}/);
   assert.match(rulesText, /function isWhitelistedAdminAuth\(\)/);
   assert.match(rulesText, /function hasValidCreatorAttribution\(data\)/);
+  assert.match(rulesText, /'market', 'office', 'shop'/);
+  assert.match(rulesText, /function isPendingOrUnset\(data\)/);
   assert.match(rulesText, /allow read, write: if false;/);
+});
+
+test('Go-Live QA 6: Market/Office/Shop department roles, Admin approval queue, and strict Admin-only delete', () => {
+  assert.equal(resolveUserRole('market', 'm@hmtraders.pk'), 'market');
+  assert.equal(resolveUserRole('office', 'o@hmtraders.pk'), 'office');
+  assert.equal(resolveUserRole('shop', 's@hmtraders.pk'), 'shop');
+  assert.equal(resolveUserRole('staff', 'legacy@hmtraders.pk'), 'staff');
+  assert.equal(resolveUserRole('market', 'mustafaischoolpakistan@gmail.com'), 'admin');
+
+  assert.equal(isStaffRole('market'), true);
+  assert.equal(isStaffRole('office'), true);
+  assert.equal(isStaffRole('shop'), true);
+  assert.equal(isStaffRole('staff'), true);
+  assert.equal(isStaffRole('admin'), false);
+
+  assert.equal(getRoleDisplayLabel('market'), 'Market Staff');
+  assert.equal(getRoleDisplayLabel('office'), 'Office Staff');
+  assert.equal(getRoleDisplayLabel('shop'), 'Shop Staff');
+  assert.equal(getRoleDisplayLabel('admin'), 'Admin');
+
+  const marketPerms = getRolePermissions('staff', 10, 'market');
+  const officePerms = getRolePermissions('staff', 10, 'office');
+  const shopPerms = getRolePermissions('staff', 10, 'shop');
+  const adminPerms = getRolePermissions('owner', 10, 'admin');
+
+  // Strict zero-delete and Admin-only approval across ALL department roles
+  for (const p of [marketPerms, officePerms, shopPerms]) {
+    assert.equal(p.canDeleteRecords, false);
+    assert.equal(p.canApproveRecords, false);
+    assert.equal(p.canOpenSettings, false);
+    assert.equal(p.canWipeDemoData, false);
+    assert.equal(p.canBackupRestore, false);
+    assert.equal(p.canViewCostPrice, false);
+    assert.equal(p.canViewProfit, false);
+  }
+  assert.equal(adminPerms.canDeleteRecords, true);
+  assert.equal(adminPerms.canApproveRecords, true);
+
+  // Market staff restricted from Purchase/Product/Return creation; Office & Shop allowed
+  assert.equal(marketPerms.canCreatePurchase, false);
+  assert.equal(marketPerms.canCreateProduct, false);
+  assert.equal(marketPerms.canRecordReturn, false);
+  assert.equal(marketPerms.canCreateInvoice, true);
+  assert.equal(marketPerms.canRecordReceipt, true);
+  assert.equal(officePerms.canCreatePurchase, true);
+  assert.equal(officePerms.canCreateProduct, true);
+  assert.equal(shopPerms.canCreatePurchase, true);
+  assert.equal(shopPerms.canCreateProduct, true);
+
+  // Legacy record without approvalStatus defaults to approved
+  assert.equal(getEffectiveApprovalStatus({}), 'approved');
+
+  let state = createCleanInitialState();
+  const adminProd = saveProduct(state, {
+    sku: 'ADM-1',
+    name: 'Admin Pipe',
+    urduName: 'پائپ',
+    category: 'Pipes',
+    unit: 'Length',
+    stockQty: 20,
+    costPrice: 100,
+    rate: 150,
+    lowStockThreshold: 5,
+    actor: { ...ADMIN_ACTOR, role: 'admin' },
+  });
+  state = adminProd.state;
+  assert.equal(adminProd.product.approvalStatus, 'approved');
+  assert.equal(adminProd.product.createdByRole, 'admin');
+
+  const marketParty = saveParty(state, {
+    type: 'customer',
+    name: 'Market Customer',
+    urduName: 'گاہک',
+    phone: '0300-1234567',
+    address: 'City Road',
+    city: 'Gujranwala',
+    openingBalance: 0,
+    actor: { uid: 'mkt_1', name: 'Usman', role: 'market' },
+  });
+  state = marketParty.state;
+  assert.equal(marketParty.party.approvalStatus, 'pending');
+  assert.equal(marketParty.party.createdByRole, 'market');
+  assert.equal(countPendingApprovals(state), 1);
+
+  // Non-admin CANNOT approve or reject records
+  assert.throws(() =>
+    setRecordApprovalStatus(state, 'parties', marketParty.party.id, 'approved', {
+      uid: 'mkt_1',
+      name: 'Usman',
+      role: 'market',
+    }),
+  );
+
+  // Admin approves cleanly
+  state = setRecordApprovalStatus(state, 'parties', marketParty.party.id, 'approved', {
+    ...ADMIN_ACTOR,
+    role: 'admin',
+  });
+  assert.equal(state.parties[0].approvalStatus, 'approved');
+  assert.equal(state.parties[0].approvedBy, ADMIN_ACTOR.uid);
+  assert.equal(countPendingApprovals(state), 0);
+
+  // Admin rejects with reason
+  state = setRecordApprovalStatus(
+    state,
+    'parties',
+    marketParty.party.id,
+    'rejected',
+    { ...ADMIN_ACTOR, role: 'admin' },
+    'Duplicate phone number',
+  );
+  assert.equal(state.parties[0].approvalStatus, 'rejected');
+  assert.equal(state.parties[0].rejectionReason, 'Duplicate phone number');
 });

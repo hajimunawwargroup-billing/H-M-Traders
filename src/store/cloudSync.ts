@@ -16,6 +16,8 @@ import {
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import type {
   AppState,
+  ApprovalMeta,
+  ApprovalStatus,
   Cheque,
   CompanyProfile,
   Expense,
@@ -96,22 +98,60 @@ export function buildWorkspaceFields(company: CompanyProfile) {
   };
 }
 
-function optionalCreatorFields(item: { createdBy?: string; createdByName?: string }) {
+const VALID_ROLES = new Set<UserRole>(['admin', 'market', 'office', 'shop', 'staff']);
+const VALID_APPROVAL_STATUSES = new Set<ApprovalStatus>(['pending', 'approved', 'rejected']);
+
+function optionalCreatorFields(item: ApprovalMeta) {
   const createdBy = clampStr(item.createdBy, 128);
   const createdByName = clampStr(item.createdByName, 120);
-  const out: { createdBy?: string; createdByName?: string } = {};
+  const approvedBy = clampStr(item.approvedBy, 128);
+  const approvedByName = clampStr(item.approvedByName, 120);
+  const approvedAt = clampStr(item.approvedAt, 40);
+  const rejectionReason = clampStr(item.rejectionReason, 240);
+  const out: ApprovalMeta = {};
   if (createdBy) out.createdBy = createdBy;
   if (createdByName) out.createdByName = createdByName;
+  if (item.createdByRole && VALID_ROLES.has(item.createdByRole)) {
+    out.createdByRole = item.createdByRole;
+  }
+  if (item.approvalStatus && VALID_APPROVAL_STATUSES.has(item.approvalStatus)) {
+    out.approvalStatus = item.approvalStatus;
+  }
+  if (approvedBy) out.approvedBy = approvedBy;
+  if (approvedByName) out.approvedByName = approvedByName;
+  if (approvedAt) out.approvedAt = approvedAt;
+  if (item.rejectionReason !== undefined) out.rejectionReason = rejectionReason;
   return out;
 }
 
-function optionalCreatorFromDoc(d: DocumentData): { createdBy?: string; createdByName?: string } {
-  const out: { createdBy?: string; createdByName?: string } = {};
+function optionalCreatorFromDoc(d: DocumentData): ApprovalMeta {
+  const out: ApprovalMeta = {};
   if (typeof d.createdBy === 'string' && d.createdBy.trim()) {
     out.createdBy = d.createdBy.trim();
   }
   if (typeof d.createdByName === 'string' && d.createdByName.trim()) {
     out.createdByName = d.createdByName.trim();
+  }
+  if (typeof d.createdByRole === 'string' && VALID_ROLES.has(d.createdByRole as UserRole)) {
+    out.createdByRole = d.createdByRole as UserRole;
+  }
+  if (
+    typeof d.approvalStatus === 'string' &&
+    VALID_APPROVAL_STATUSES.has(d.approvalStatus as ApprovalStatus)
+  ) {
+    out.approvalStatus = d.approvalStatus as ApprovalStatus;
+  }
+  if (typeof d.approvedBy === 'string' && d.approvedBy.trim()) {
+    out.approvedBy = d.approvedBy.trim();
+  }
+  if (typeof d.approvedByName === 'string' && d.approvedByName.trim()) {
+    out.approvedByName = d.approvedByName.trim();
+  }
+  if (typeof d.approvedAt === 'string' && d.approvedAt.trim()) {
+    out.approvedAt = d.approvedAt.trim();
+  }
+  if (typeof d.rejectionReason === 'string' && d.rejectionReason.trim()) {
+    out.rejectionReason = d.rejectionReason.trim();
   }
   return out;
 }
@@ -538,7 +578,7 @@ export async function syncStateDeltaToCloud(
   prevState: AppState,
   nextState: AppState,
   knownPaths: Set<string>,
-  role: 'admin' | 'staff' = 'admin',
+  role: UserRole = 'admin',
 ): Promise<void> {
   const wsPath = `workspaces/${uid}`;
   const isAdmin = role === 'admin';
@@ -689,13 +729,13 @@ export async function syncStateDeltaToCloud(
   if (isAdmin) {
     await diffCollection('productCosts', prevState.products, nextState.products, buildProductCostFields, true);
   }
-  await diffCollection('parties', prevState.parties, nextState.parties, buildPartyFields, true);
-  await diffCollection('invoices', prevState.invoices, nextState.invoices, buildInvoiceFields, true);
-  await diffCollection('salesReturns', prevState.salesReturns, nextState.salesReturns, buildSalesReturnFields, false);
-  await diffCollection('purchases', prevState.purchases, nextState.purchases, buildPurchaseFields, false);
-  await diffCollection('payments', prevState.payments, nextState.payments, buildPaymentFields, false);
-  await diffCollection('expenses', prevState.expenses, nextState.expenses, buildExpenseFields, false);
-  await diffCollection('cheques', prevState.cheques ?? [], nextState.cheques ?? [], buildChequeFields, true);
+  await diffCollection('parties', prevState.parties, nextState.parties, buildPartyFields, isAdmin);
+  await diffCollection('invoices', prevState.invoices, nextState.invoices, buildInvoiceFields, isAdmin);
+  await diffCollection('salesReturns', prevState.salesReturns, nextState.salesReturns, buildSalesReturnFields, isAdmin);
+  await diffCollection('purchases', prevState.purchases, nextState.purchases, buildPurchaseFields, isAdmin);
+  await diffCollection('payments', prevState.payments, nextState.payments, buildPaymentFields, isAdmin);
+  await diffCollection('expenses', prevState.expenses, nextState.expenses, buildExpenseFields, isAdmin);
+  await diffCollection('cheques', prevState.cheques ?? [], nextState.cheques ?? [], buildChequeFields, isAdmin);
 }
 
 function mapDocToProduct(id: string, d: DocumentData): Product {

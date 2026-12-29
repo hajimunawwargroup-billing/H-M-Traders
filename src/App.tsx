@@ -78,8 +78,10 @@ import {
   recordPayment,
   saveParty,
   saveProduct,
+  setRecordApprovalStatus,
   updateCompanyProfile,
   updateInvoice,
+  type ApprovalCollectionKey,
   type ChequeInput,
   type CreateInvoiceInput,
   type CreatePurchaseInput,
@@ -91,6 +93,7 @@ import {
 } from './store/stateActions';
 import {
   canUserReadRecord,
+  countPendingApprovals,
   getRolePermissions,
   resolveEffectiveAccessMode,
 } from './utils/accessControl';
@@ -195,15 +198,24 @@ export function App() {
 
   const effectiveAccessMode = resolveEffectiveAccessMode(accessMode, userProfile);
   const activeWorkspaceId = userProfile?.workspaceId ?? cloudUser?.uid ?? null;
-  const perms = getRolePermissions(effectiveAccessMode, state.company.maxStaffDiscountPercent);
+  const perms = getRolePermissions(
+    effectiveAccessMode,
+    state.company.maxStaffDiscountPercent,
+    userProfile?.role,
+  );
   const isAuthenticated = Boolean(cloudUser && userProfile && userProfile.active);
 
   const currentActor: AuditActor | undefined = useMemo(
     () =>
       cloudUser && userProfile
-        ? { uid: cloudUser.uid, name: userProfile.name }
+        ? { uid: cloudUser.uid, name: userProfile.name, role: userProfile.role }
         : undefined,
     [cloudUser, userProfile],
+  );
+
+  const pendingApprovalCount = useMemo(
+    () => (perms.canApproveRecords ? countPendingApprovals(state) : 0),
+    [perms.canApproveRecords, state],
   );
 
   // Sub-view states
@@ -915,6 +927,10 @@ export function App() {
   };
 
   const handleDeleteProduct = (product: Product) => {
+    if (!perms.canDeleteRecords) {
+      showToast('Only Admin can delete records.', 'error');
+      return;
+    }
     setPendingConfirm({
       title: 'Delete product?',
       message: `Remove "${product.name}" from the inventory catalog? Existing invoices will keep their saved line item names.`,
@@ -1041,6 +1057,10 @@ export function App() {
   };
 
   const handleDeleteInvoice = (invoice: Invoice) => {
+    if (!perms.canDeleteRecords) {
+      showToast('Only Admin can delete records.', 'error');
+      return;
+    }
     setPendingConfirm({
       title: `Delete Inv No. ${invoice.invoiceNo}?`,
       message: `Deleting this invoice for ${invoice.customerName} (${formatCurrency(invoice.total)}) will automatically add its item quantities back into stock.`,
@@ -1089,6 +1109,10 @@ export function App() {
   };
 
   const handleDeleteSalesReturn = (salesReturn: SalesReturn) => {
+    if (!perms.canDeleteRecords) {
+      showToast('Only Admin can delete records.', 'error');
+      return;
+    }
     setPendingConfirm({
       title: `Delete ${salesReturn.returnNo}?`,
       message:
@@ -1142,6 +1166,10 @@ export function App() {
   };
 
   const handleDeletePurchase = (purchase: Purchase) => {
+    if (!perms.canDeleteRecords) {
+      showToast('Only Admin can delete records.', 'error');
+      return;
+    }
     setPendingConfirm({
       title: `Delete ${purchase.billNo}?`,
       message: `Deleting this purchase bill from ${purchase.supplierName} will subtract its quantities from current stock.`,
@@ -1165,6 +1193,10 @@ export function App() {
   };
 
   const handleDeleteParty = (party: Party, onDeleted?: () => void) => {
+    if (!perms.canDeleteRecords) {
+      showToast('Only Admin can delete records.', 'error');
+      return;
+    }
     setPendingConfirm({
       title: `Delete ${party.name}?`,
       message: `Remove "${party.name}" from your accounts directory? Existing invoices and purchase bills will keep their saved party names.`,
@@ -1193,6 +1225,10 @@ export function App() {
   };
 
   const handleDeletePayment = (payment: Payment) => {
+    if (!perms.canDeleteRecords) {
+      showToast('Only Admin can delete records.', 'error');
+      return;
+    }
     setPendingConfirm({
       title: `Delete ${payment.voucherNo}?`,
       message: `Remove ${formatCurrency(payment.amount)} (${payment.mode}) from ${payment.partyName}'s ledger?`,
@@ -1219,6 +1255,10 @@ export function App() {
   };
 
   const handleDeleteExpense = (expense: Expense) => {
+    if (!perms.canDeleteRecords) {
+      showToast('Only Admin can delete records.', 'error');
+      return;
+    }
     setPendingConfirm({
       title: `Delete ${expense.voucherNo}?`,
       message: `Remove ${expense.category} expense of ${formatCurrency(expense.amount)} from the Cash Book?`,
@@ -1279,7 +1319,10 @@ export function App() {
   };
 
   const handleDeleteCheque = (cheque: Cheque) => {
-    if (!perms.canDeleteRecords) return;
+    if (!perms.canDeleteRecords) {
+      showToast('Only Admin can delete records.', 'error');
+      return;
+    }
     setPendingConfirm({
       title: `Delete Cheque #${cheque.chequeNo}?`,
       message: `Remove PDC #${cheque.chequeNo} (${formatCurrency(cheque.amount)}) for ${cheque.partyName}?`,
@@ -1292,6 +1335,40 @@ export function App() {
       },
     });
   };
+
+  const handleApproveRecord = useCallback(
+    (collection: ApprovalCollectionKey, id: string) => {
+      if (!perms.canApproveRecords || !currentActor) {
+        showToast('Only Admin can approve records.', 'error');
+        return;
+      }
+      try {
+        setState((prev) => setRecordApprovalStatus(prev, collection, id, 'approved', currentActor));
+        showToast('Record approved by Admin');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Could not approve record.', 'error');
+      }
+    },
+    [perms.canApproveRecords, currentActor, showToast],
+  );
+
+  const handleRejectRecord = useCallback(
+    (collection: ApprovalCollectionKey, id: string, reason: string) => {
+      if (!perms.canApproveRecords || !currentActor) {
+        showToast('Only Admin can reject records.', 'error');
+        return;
+      }
+      try {
+        setState((prev) =>
+          setRecordApprovalStatus(prev, collection, id, 'rejected', currentActor, reason),
+        );
+        showToast('Record marked rejected');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Could not reject record.', 'error');
+      }
+    },
+    [perms.canApproveRecords, currentActor, showToast],
+  );
 
   // Verified Full Backup Restore & Admin Wipe Demo Data
   const handleRestoreValidatedBackup = async (
@@ -1430,6 +1507,7 @@ export function App() {
         activeView={activeView}
         company={scopedState.company}
         lowStockCount={lowStockCount}
+        pendingApprovalCount={pendingApprovalCount}
         theme={theme}
         isOnline={isOnline}
         hasPendingOfflineWrites={hasPendingOfflineWrites}
@@ -1462,9 +1540,17 @@ export function App() {
         {activeView === 'dashboard' && (
           <DashboardView
             state={scopedState}
+            accessMode={effectiveAccessMode}
+            userRole={userProfile.role}
+            onApproveRecord={handleApproveRecord}
+            onRejectRecord={handleRejectRecord}
             onNewInvoice={handleQuickNewInvoice}
             onAddPurchase={handleQuickNewPurchase}
             onAddProduct={() => {
+              if (!perms.canCreateProduct) {
+                showToast('Market staff cannot add products.', 'error');
+                return;
+              }
               setEditingProduct(null);
               setProductModalOpen(true);
             }}
@@ -1491,8 +1577,13 @@ export function App() {
             products={scopedState.products}
             suppliers={scopedSuppliers}
             accessMode={effectiveAccessMode}
+            userRole={userProfile.role}
             initialLowStockOnly={inventoryLowOnly}
             onAddProduct={() => {
+              if (!perms.canCreateProduct) {
+                showToast('Market staff cannot add products.', 'error');
+                return;
+              }
               setEditingProduct(null);
               setProductModalOpen(true);
             }}
@@ -1531,6 +1622,7 @@ export function App() {
             selectedInvoiceId={selectedInvoiceId}
             initialCustomerId={invoiceInitialCustomerId}
             accessMode={effectiveAccessMode}
+            userRole={userProfile.role}
             company={scopedState.company}
             invoices={scopedState.invoices}
             salesReturns={scopedState.salesReturns}
@@ -1569,6 +1661,7 @@ export function App() {
             formSessionKey={purchaseFormSessionKey}
             initialSupplierId={purchaseInitialSupplierId}
             accessMode={effectiveAccessMode}
+            userRole={userProfile.role}
             prefillProducts={prefillPurchaseProducts}
             purchases={scopedState.purchases}
             suppliers={scopedSuppliers}

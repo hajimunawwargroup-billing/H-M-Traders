@@ -1,6 +1,7 @@
 import type {
   AppAccessMode,
   AppState,
+  ApprovalStatus,
   AuditActor,
   Cheque,
   ChequeDirection,
@@ -18,6 +19,7 @@ import type {
   Purchase,
   SalesReturn,
   SalesReturnCondition,
+  UserRole,
 } from '../types/models';
 import {
   normalizeMaxStaffDiscount,
@@ -68,12 +70,86 @@ export interface ProductInput {
   actor?: AuditActor;
 }
 
-function actorAttribution(actor?: AuditActor): { createdBy?: string; createdByName?: string } {
+function actorAttribution(actor?: AuditActor): {
+  createdBy?: string;
+  createdByName?: string;
+  createdByRole?: UserRole;
+  approvalStatus?: ApprovalStatus;
+  approvedBy?: string;
+  approvedByName?: string;
+  approvedAt?: string;
+} {
   if (!actor || !actor.uid.trim()) return {};
+  const uid = actor.uid.trim().slice(0, 128);
+  const name = actor.name.trim().slice(0, 120) || uid.slice(0, 120);
+  const role: UserRole = actor.role ?? 'admin';
+  const isAdmin = role === 'admin';
+  if (isAdmin) {
+    return {
+      createdBy: uid,
+      createdByName: name,
+      createdByRole: 'admin',
+      approvalStatus: 'approved',
+      approvedBy: uid,
+      approvedByName: name,
+      approvedAt: new Date().toISOString(),
+    };
+  }
   return {
-    createdBy: actor.uid.trim().slice(0, 128),
-    createdByName: actor.name.trim().slice(0, 120) || actor.uid.trim().slice(0, 120),
+    createdBy: uid,
+    createdByName: name,
+    createdByRole: role,
+    approvalStatus: 'pending',
   };
+}
+
+export type ApprovalCollectionKey =
+  | 'invoices'
+  | 'purchases'
+  | 'payments'
+  | 'salesReturns'
+  | 'expenses'
+  | 'cheques'
+  | 'parties'
+  | 'products';
+
+/**
+ * Approves or rejects a record. Strictly Admin-only: throws if actor is not an Admin.
+ */
+export function setRecordApprovalStatus(
+  state: AppState,
+  collection: ApprovalCollectionKey,
+  id: string,
+  status: 'approved' | 'rejected',
+  actor: AuditActor,
+  rejectionReason = '',
+): AppState {
+  if (actor.role !== 'admin') {
+    throw new Error('Only Admin can approve or reject records.');
+  }
+  const nowIso = new Date().toISOString();
+  const approvedBy = actor.uid.trim().slice(0, 128);
+  const approvedByName = actor.name.trim().slice(0, 120) || approvedBy.slice(0, 120);
+  const reason = status === 'rejected' ? rejectionReason.trim().slice(0, 240) : '';
+
+  const applyPatch = <T extends { id: string }>(items: T[]): T[] =>
+    items.map((item) =>
+      item.id === id
+        ? {
+            ...item,
+            approvalStatus: status,
+            approvedBy,
+            approvedByName,
+            approvedAt: nowIso,
+            rejectionReason: reason,
+          }
+        : item,
+    );
+
+  return {
+    ...state,
+    [collection]: applyPatch((state[collection] ?? []) as Array<{ id: string }>),
+  } as AppState;
 }
 
 function sanitizeThumbnail(raw: string | undefined): string {

@@ -15,6 +15,14 @@
     color-scheme: light;
   }
 
+  @media screen {
+    html,
+    body {
+      overflow-x: hidden;
+      max-width: 100%;
+    }
+  }
+
   html.dark {
     color-scheme: dark;
   }

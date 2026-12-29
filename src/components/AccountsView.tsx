@@ -54,6 +54,7 @@ import { buildLedgerStatement } from '../utils/ledgerReport';
 import { UrduText } from './UrduText';
 import { LedgerPrintView } from './LedgerPrintView';
 import { CustomerProfileView } from './CustomerProfileView';
+import { ApprovalBadge, RolePill } from './ApprovalBadge';
 
 export type AccountsSubTab = 'directory' | 'overdue' | 'cheques';
 
@@ -684,8 +685,14 @@ export function AccountsView({
                             {chq.remarks ? ` · ${chq.remarks}` : ''}
                           </div>
                           {chq.createdByName && (
-                            <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                              by {chq.createdByName}
+                            <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                              <span>by {chq.createdByName}</span>
+                              {chq.createdByRole && <RolePill role={chq.createdByRole} />}
+                              <ApprovalBadge
+                                status={chq.approvalStatus}
+                                rejectionReason={chq.rejectionReason}
+                                compact
+                              />
                             </div>
                           )}
                         </td>

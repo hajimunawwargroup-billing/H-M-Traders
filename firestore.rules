@@ -105,14 +105,27 @@ service cloud.firestore {
         );
     }
 
-    // Workspace Staff: an active staff user explicitly bound to this workspace by the Admin
+    // Workspace Staff: an active department staff user explicitly bound to this workspace by the Admin
     function isWorkspaceStaff(workspaceId) {
       return isSignedIn()
         && isValidId(workspaceId)
         && hasUserProfile(request.auth.uid)
-        && userProfileDoc(request.auth.uid).role == 'staff'
+        && userProfileDoc(request.auth.uid).role in ['staff', 'market', 'office', 'shop']
         && userProfileDoc(request.auth.uid).active == true
         && userProfileDoc(request.auth.uid).workspaceId == workspaceId;
+    }
+
+    function isValidApprovalMeta(data) {
+      return (!('createdByRole' in data) || data.createdByRole in ['admin', 'staff', 'market', 'office', 'shop'])
+        && (!('approvalStatus' in data) || data.approvalStatus in ['pending', 'approved', 'rejected'])
+        && (!('approvedBy' in data) || isStr(data.approvedBy, 128))
+        && (!('approvedByName' in data) || isStr(data.approvedByName, 120))
+        && (!('approvedAt' in data) || isStr(data.approvedAt, 40))
+        && (!('rejectionReason' in data) || isStr(data.rejectionReason, 240));
+    }
+
+    function isPendingOrUnset(data) {
+      return !('approvalStatus' in data) || data.approvalStatus == 'pending';
     }
 
     function isWorkspaceMember(workspaceId) {
@@ -150,7 +163,7 @@ service cloud.firestore {
         && data.uid == userId
         && isNonEmptyStr(data.name, 120)
         && isStr(data.email, 160)
-        && data.role in ['admin', 'staff']
+        && data.role in ['admin', 'staff', 'market', 'office', 'shop']
         && isValidId(data.workspaceId)
         && data.active is bool
         && (!('canViewAllRecords' in data) || data.canViewAllRecords is bool)
@@ -203,6 +216,7 @@ service cloud.firestore {
           'preferredSupplierId', 'kgPerPcs',
           'thumbnailDataUrl',
           'createdBy', 'createdByName',
+          'createdByRole', 'approvalStatus', 'approvedBy', 'approvedByName', 'approvedAt', 'rejectionReason',
           'updatedDate', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.ownerId)
@@ -227,6 +241,7 @@ service cloud.firestore {
         && (!('thumbnailDataUrl' in data) || isStr(data.thumbnailDataUrl, 40000))
         && (!('createdBy' in data) || isStr(data.createdBy, 128))
         && (!('createdByName' in data) || isStr(data.createdByName, 120))
+        && isValidApprovalMeta(data)
         && isStr(data.updatedDate, 20)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -259,6 +274,7 @@ service cloud.firestore {
           'ownerId', 'accountNo', 'type', 'name', 'urduName', 'contactPerson',
           'phone', 'email', 'address', 'city', 'openingBalance', 'creditLimit',
           'creditTermsDays', 'notes', 'createdBy', 'createdByName',
+          'createdByRole', 'approvalStatus', 'approvedBy', 'approvedByName', 'approvedAt', 'rejectionReason',
           'createdDate', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.ownerId)
@@ -278,6 +294,7 @@ service cloud.firestore {
         && isStr(data.notes, 500)
         && (!('createdBy' in data) || isStr(data.createdBy, 128))
         && (!('createdByName' in data) || isStr(data.createdByName, 120))
+        && isValidApprovalMeta(data)
         && isStr(data.createdDate, 40)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -295,6 +312,7 @@ service cloud.firestore {
           'customerPhone', 'customerAddress', 'date', 'termsDays', 'dueDate',
           'items', 'subTotal', 'totalDiscount', 'totalTax', 'total',
           'totalInWords', 'notes', 'createdBy', 'createdByName',
+          'createdByRole', 'approvalStatus', 'approvedBy', 'approvedByName', 'approvedAt', 'rejectionReason',
           'createdDate', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.ownerId)
@@ -317,6 +335,7 @@ service cloud.firestore {
         && isStr(data.notes, 500)
         && (!('createdBy' in data) || isStr(data.createdBy, 128))
         && (!('createdByName' in data) || isStr(data.createdByName, 120))
+        && isValidApprovalMeta(data)
         && isStr(data.createdDate, 40)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -331,7 +350,9 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'ownerId', 'returnNo', 'invoiceId', 'invoiceNo', 'customerId',
           'customerName', 'date', 'reason', 'condition', 'items', 'total',
-          'createdBy', 'createdByName', 'createdDate', 'createdAt', 'updatedAt'
+          'createdBy', 'createdByName',
+          'createdByRole', 'approvalStatus', 'approvedBy', 'approvedByName', 'approvedAt', 'rejectionReason',
+          'createdDate', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.ownerId)
         && data.ownerId == workspaceId
@@ -347,6 +368,7 @@ service cloud.firestore {
         && isNonNegNum(data.total)
         && (!('createdBy' in data) || isStr(data.createdBy, 128))
         && (!('createdByName' in data) || isStr(data.createdByName, 120))
+        && isValidApprovalMeta(data)
         && isStr(data.createdDate, 40)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -361,7 +383,9 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'ownerId', 'billNo', 'supplierId', 'supplierName', 'supplierRefNo',
           'date', 'items', 'subTotal', 'totalDiscount', 'totalTax', 'total',
-          'notes', 'createdBy', 'createdByName', 'createdDate', 'createdAt', 'updatedAt'
+          'notes', 'createdBy', 'createdByName',
+          'createdByRole', 'approvalStatus', 'approvedBy', 'approvedByName', 'approvedAt', 'rejectionReason',
+          'createdDate', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.ownerId)
         && data.ownerId == workspaceId
@@ -378,6 +402,7 @@ service cloud.firestore {
         && isStr(data.notes, 500)
         && (!('createdBy' in data) || isStr(data.createdBy, 128))
         && (!('createdByName' in data) || isStr(data.createdByName, 120))
+        && isValidApprovalMeta(data)
         && isStr(data.createdDate, 40)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -392,7 +417,9 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'ownerId', 'voucherNo', 'partyId', 'partyType', 'partyName',
           'date', 'amount', 'mode', 'reference', 'notes',
-          'createdBy', 'createdByName', 'createdDate', 'createdAt', 'updatedAt'
+          'createdBy', 'createdByName',
+          'createdByRole', 'approvalStatus', 'approvedBy', 'approvedByName', 'approvedAt', 'rejectionReason',
+          'createdDate', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.ownerId)
         && data.ownerId == workspaceId
@@ -407,6 +434,7 @@ service cloud.firestore {
         && isStr(data.notes, 500)
         && (!('createdBy' in data) || isStr(data.createdBy, 128))
         && (!('createdByName' in data) || isStr(data.createdByName, 120))
+        && isValidApprovalMeta(data)
         && isStr(data.createdDate, 40)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -420,6 +448,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'ownerId', 'voucherNo', 'date', 'category', 'amount', 'mode',
           'description', 'createdBy', 'createdByName',
+          'createdByRole', 'approvalStatus', 'approvedBy', 'approvedByName', 'approvedAt', 'rejectionReason',
           'createdDate', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.ownerId)
@@ -441,6 +470,7 @@ service cloud.firestore {
         && isStr(data.description, 240)
         && (!('createdBy' in data) || isStr(data.createdBy, 128))
         && (!('createdByName' in data) || isStr(data.createdByName, 120))
+        && isValidApprovalMeta(data)
         && isStr(data.createdDate, 40)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -456,6 +486,7 @@ service cloud.firestore {
           'ownerId', 'chequeNo', 'bankName', 'partyId', 'partyType', 'partyName',
           'direction', 'amount', 'issueDate', 'dueDate', 'status', 'remarks',
           'bounceReason', 'clearedPaymentId', 'createdBy', 'createdByName',
+          'createdByRole', 'approvalStatus', 'approvedBy', 'approvedByName', 'approvedAt', 'rejectionReason',
           'createdDate', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.ownerId)
@@ -475,6 +506,7 @@ service cloud.firestore {
         && isStr(data.clearedPaymentId, 128)
         && (!('createdBy' in data) || isStr(data.createdBy, 128))
         && (!('createdByName' in data) || isStr(data.createdByName, 120))
+        && isValidApprovalMeta(data)
         && isStr(data.createdDate, 40)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -508,10 +540,10 @@ service cloud.firestore {
             && incoming().active == true
           )
           ||
-          // Workspace Admin creating a Staff profile bound to their workspace
+          // Workspace Admin creating a department Staff profile bound to their workspace
           (
             isWorkspaceAdmin(incoming().workspaceId)
-            && incoming().role == 'staff'
+            && incoming().role in ['staff', 'market', 'office', 'shop']
             && incoming().active == true
           )
         );
@@ -520,15 +552,15 @@ service cloud.firestore {
         && isValidId(userId)
         && isValidUserProfile(incoming(), userId)
         && isWorkspaceAdmin(existing().workspaceId)
-        && existing().role == 'staff'
+        && existing().role in ['staff', 'market', 'office', 'shop']
         && incoming().uid == existing().uid
         && incoming().email == existing().email
-        && incoming().role == 'staff'
+        && incoming().role in ['staff', 'market', 'office', 'shop']
         && incoming().workspaceId == existing().workspaceId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'active', 'name', 'canViewAllRecords', 'updatedAt'
+          'active', 'name', 'role', 'canViewAllRecords', 'updatedAt'
         ]);
 
       allow delete: if false;
@@ -605,6 +637,7 @@ service cloud.firestore {
               && incoming().costPrice == 0
               && (!('defaultPurchaseDiscount' in incoming()) || incoming().defaultPurchaseDiscount == 0)
               && hasValidCreatorAttribution(incoming())
+              && isPendingOrUnset(incoming())
             )
           );
 
@@ -634,6 +667,10 @@ service cloud.firestore {
                 incoming().diff(existing()).affectedKeys().hasOnly([
                   'trackQuantity', 'updatedDate', 'updatedAt'
                 ])
+                ||
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'approvalStatus', 'approvedBy', 'approvedByName', 'approvedAt', 'rejectionReason', 'updatedAt'
+                ])
               )
             )
             ||
@@ -656,12 +693,19 @@ service cloud.firestore {
         allow get: if isWorkspaceMember(workspaceId) && isValidId(partyId) && hasValidParentWorkspace(workspaceId);
         allow list: if isWorkspaceMember(workspaceId) && existing().ownerId == workspaceId && hasValidParentWorkspace(workspaceId);
 
-        allow create: if isWorkspaceMember(workspaceId)
-          && isValidId(partyId)
+        allow create: if isValidId(partyId)
           && isValidParty(incoming(), workspaceId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
-          && hasValidParentWorkspace(workspaceId);
+          && hasValidParentWorkspace(workspaceId)
+          && (
+            isWorkspaceAdmin(workspaceId)
+            || (
+              isWorkspaceStaff(workspaceId)
+              && hasValidCreatorAttribution(incoming())
+              && isPendingOrUnset(incoming())
+            )
+          );
 
         allow update: if isWorkspaceAdmin(workspaceId)
           && isValidId(partyId)
@@ -670,11 +714,17 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && hasValidParentWorkspace(workspaceId)
-          && incoming().diff(existing()).affectedKeys().hasOnly([
-            'accountNo', 'type', 'name', 'urduName', 'contactPerson',
-            'phone', 'email', 'address', 'city', 'openingBalance', 'creditLimit',
-            'creditTermsDays', 'notes', 'updatedAt'
-          ]);
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'accountNo', 'type', 'name', 'urduName', 'contactPerson',
+              'phone', 'email', 'address', 'city', 'openingBalance', 'creditLimit',
+              'creditTermsDays', 'notes', 'updatedAt'
+            ])
+            ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'approvalStatus', 'approvedBy', 'approvedByName', 'approvedAt', 'rejectionReason', 'updatedAt'
+            ])
+          );
 
         allow delete: if isWorkspaceAdmin(workspaceId)
           && isValidId(partyId)
@@ -720,6 +770,7 @@ service cloud.firestore {
               isWorkspaceStaff(workspaceId)
               && hasValidCreatorAttribution(incoming())
               && isWithinStaffDiscountLimit(workspaceId, incoming())
+              && isPendingOrUnset(incoming())
             )
           );
 
@@ -730,12 +781,18 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && hasValidParentWorkspace(workspaceId)
-          && incoming().diff(existing()).affectedKeys().hasOnly([
-            'invoiceNo', 'customerId', 'customerAccountNo', 'customerName',
-            'customerPhone', 'customerAddress', 'date', 'termsDays', 'dueDate',
-            'items', 'subTotal', 'totalDiscount', 'totalTax', 'total',
-            'totalInWords', 'notes', 'updatedAt'
-          ]);
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'invoiceNo', 'customerId', 'customerAccountNo', 'customerName',
+              'customerPhone', 'customerAddress', 'date', 'termsDays', 'dueDate',
+              'items', 'subTotal', 'totalDiscount', 'totalTax', 'total',
+              'totalInWords', 'notes', 'updatedAt'
+            ])
+            ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'approvalStatus', 'approvedBy', 'approvedByName', 'approvedAt', 'rejectionReason', 'updatedAt'
+            ])
+          );
 
         allow delete: if isWorkspaceAdmin(workspaceId)
           && isValidId(invoiceId)
@@ -777,10 +834,23 @@ service cloud.firestore {
           && hasValidParentWorkspace(workspaceId)
           && (
             isWorkspaceAdmin(workspaceId)
-            || (isWorkspaceStaff(workspaceId) && hasValidCreatorAttribution(incoming()))
+            || (
+              isWorkspaceStaff(workspaceId)
+              && hasValidCreatorAttribution(incoming())
+              && isPendingOrUnset(incoming())
+            )
           );
 
-        allow update: if false;
+        allow update: if isWorkspaceAdmin(workspaceId)
+          && isValidId(returnId)
+          && isValidSalesReturn(incoming(), workspaceId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && hasValidParentWorkspace(workspaceId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'approvalStatus', 'approvedBy', 'approvedByName', 'approvedAt', 'rejectionReason', 'updatedAt'
+          ]);
 
         allow delete: if isWorkspaceAdmin(workspaceId)
           && isValidId(returnId)
@@ -818,10 +888,23 @@ service cloud.firestore {
           && hasValidParentWorkspace(workspaceId)
           && (
             isWorkspaceAdmin(workspaceId)
-            || (isWorkspaceStaff(workspaceId) && hasValidCreatorAttribution(incoming()))
+            || (
+              isWorkspaceStaff(workspaceId)
+              && hasValidCreatorAttribution(incoming())
+              && isPendingOrUnset(incoming())
+            )
           );
 
-        allow update: if false;
+        allow update: if isWorkspaceAdmin(workspaceId)
+          && isValidId(purchaseId)
+          && isValidPurchase(incoming(), workspaceId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && hasValidParentWorkspace(workspaceId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'approvalStatus', 'approvedBy', 'approvedByName', 'approvedAt', 'rejectionReason', 'updatedAt'
+          ]);
 
         allow delete: if isWorkspaceAdmin(workspaceId)
           && isValidId(purchaseId)
@@ -863,10 +946,23 @@ service cloud.firestore {
           && hasValidParentWorkspace(workspaceId)
           && (
             isWorkspaceAdmin(workspaceId)
-            || (isWorkspaceStaff(workspaceId) && hasValidCreatorAttribution(incoming()))
+            || (
+              isWorkspaceStaff(workspaceId)
+              && hasValidCreatorAttribution(incoming())
+              && isPendingOrUnset(incoming())
+            )
           );
 
-        allow update: if false;
+        allow update: if isWorkspaceAdmin(workspaceId)
+          && isValidId(paymentId)
+          && isValidPayment(incoming(), workspaceId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && hasValidParentWorkspace(workspaceId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'approvalStatus', 'approvedBy', 'approvedByName', 'approvedAt', 'rejectionReason', 'updatedAt'
+          ]);
 
         allow delete: if isWorkspaceAdmin(workspaceId)
           && isValidId(paymentId)
@@ -904,10 +1000,23 @@ service cloud.firestore {
           && hasValidParentWorkspace(workspaceId)
           && (
             isWorkspaceAdmin(workspaceId)
-            || (isWorkspaceStaff(workspaceId) && hasValidCreatorAttribution(incoming()))
+            || (
+              isWorkspaceStaff(workspaceId)
+              && hasValidCreatorAttribution(incoming())
+              && isPendingOrUnset(incoming())
+            )
           );
 
-        allow update: if false;
+        allow update: if isWorkspaceAdmin(workspaceId)
+          && isValidId(expenseId)
+          && isValidExpense(incoming(), workspaceId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && hasValidParentWorkspace(workspaceId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'approvalStatus', 'approvedBy', 'approvedByName', 'approvedAt', 'rejectionReason', 'updatedAt'
+          ]);
 
         allow delete: if isWorkspaceAdmin(workspaceId)
           && isValidId(expenseId)
@@ -949,24 +1058,33 @@ service cloud.firestore {
           && hasValidParentWorkspace(workspaceId)
           && (
             isWorkspaceAdmin(workspaceId)
-            || (isWorkspaceStaff(workspaceId) && hasValidCreatorAttribution(incoming()))
+            || (
+              isWorkspaceStaff(workspaceId)
+              && hasValidCreatorAttribution(incoming())
+              && isPendingOrUnset(incoming())
+            )
           );
 
         allow update: if isWorkspaceAdmin(workspaceId)
           && isValidId(chequeId)
           && isValidCheque(incoming(), workspaceId)
-          && existing().status == 'Pending'
           && incoming().ownerId == existing().ownerId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && hasValidParentWorkspace(workspaceId)
           && (
-            (incoming().status == 'Cleared'
+            (existing().status == 'Pending'
+              && incoming().status == 'Cleared'
               && isNonEmptyStr(incoming().clearedPaymentId, 128)
               && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'clearedPaymentId', 'updatedAt']))
             ||
-            (incoming().status == 'Bounced'
+            (existing().status == 'Pending'
+              && incoming().status == 'Bounced'
               && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'bounceReason', 'updatedAt']))
+            ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'approvalStatus', 'approvedBy', 'approvedByName', 'approvedAt', 'rejectionReason', 'updatedAt'
+            ])
           );
 
         allow delete: if isWorkspaceAdmin(workspaceId)

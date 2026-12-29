@@ -1,6 +1,9 @@
 import { useMemo } from 'react';
 import { ArrowRight, ClockAlert, FilePlus2, Landmark, PackagePlus, Plus } from 'lucide-react';
-import type { AppState, Invoice, Product } from '../types/models';
+import type { AppAccessMode, AppState, Invoice, Product, UserRole } from '../types/models';
+import type { ApprovalCollectionKey } from '../store/stateActions';
+import { getRolePermissions } from '../utils/accessControl';
+import { ApprovalsPanel } from './ApprovalsPanel';
 import {
   computeDashboardMetrics,
   formatCurrency,
@@ -17,6 +20,10 @@ import { UrduText } from './UrduText';
 
 interface DashboardViewProps {
   state: AppState;
+  accessMode?: AppAccessMode;
+  userRole?: UserRole;
+  onApproveRecord?: (collection: ApprovalCollectionKey, id: string) => void;
+  onRejectRecord?: (collection: ApprovalCollectionKey, id: string, reason: string) => void;
   onNewInvoice: () => void;
   onAddPurchase: (prefillProduct?: Product) => void;
   onAddProduct: () => void;
@@ -28,6 +35,10 @@ interface DashboardViewProps {
 
 export function DashboardView({
   state,
+  accessMode = 'owner',
+  userRole,
+  onApproveRecord,
+  onRejectRecord,
   onNewInvoice,
   onAddPurchase,
   onAddProduct,
@@ -36,6 +47,7 @@ export function DashboardView({
   onNavigateSales,
   onNavigateAccounts,
 }: DashboardViewProps) {
+  const perms = getRolePermissions(accessMode, state.company.maxStaffDiscountPercent, userRole);
   const todayIso = getTodayIso();
   const metrics = useMemo(() => computeDashboardMetrics(state, todayIso), [state, todayIso]);
   const agingSummary = useMemo(
@@ -78,24 +90,37 @@ export function DashboardView({
             <FilePlus2 className="h-4 w-4" aria-hidden="true" />
             New Invoice
           </button>
-          <button
-            type="button"
-            onClick={() => onAddPurchase()}
-            className="inline-flex w-full items-center justify-center gap-2 rounded-md border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap sm:w-auto"
-          >
-            <PackagePlus className="h-4 w-4 text-slate-600 dark:text-slate-400" aria-hidden="true" />
-            Add Purchase (Stock In)
-          </button>
-          <button
-            type="button"
-            onClick={onAddProduct}
-            className="inline-flex w-full items-center justify-center gap-2 rounded-md border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap sm:w-auto"
-          >
-            <Plus className="h-4 w-4 text-slate-600 dark:text-slate-400" aria-hidden="true" />
-            Add Product
-          </button>
+          {perms.canCreatePurchase && (
+            <button
+              type="button"
+              onClick={() => onAddPurchase()}
+              className="inline-flex w-full items-center justify-center gap-2 rounded-md border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap sm:w-auto"
+            >
+              <PackagePlus className="h-4 w-4 text-slate-600 dark:text-slate-400" aria-hidden="true" />
+              Add Purchase (Stock In)
+            </button>
+          )}
+          {perms.canCreateProduct && (
+            <button
+              type="button"
+              onClick={onAddProduct}
+              className="inline-flex w-full items-center justify-center gap-2 rounded-md border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-blue-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap sm:w-auto"
+            >
+              <Plus className="h-4 w-4 text-slate-600 dark:text-slate-400" aria-hidden="true" />
+              Add Product
+            </button>
+          )}
         </div>
       </section>
+
+      {/* Admin-only Pending Approvals Queue */}
+      {perms.canApproveRecords && onApproveRecord && onRejectRecord && (
+        <ApprovalsPanel
+          state={state}
+          onApprove={onApproveRecord}
+          onReject={onRejectRecord}
+        />
+      )}
 
       {/* 4 KPI Strip — single flat hairline container with clean 1px gridlines */}
       <section aria-label="Key business metrics">

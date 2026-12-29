@@ -348,8 +348,8 @@ export function LandingPage({
                 }`}
               >
                 {loginTab === 'admin'
-                  ? 'Full access to Company Settings, Staff Management, Pricing, Reports & Backups.'
-                  : 'Counter access for Sales Billing, Inventory View, Party Payments & Daily Entries.'}
+                  ? 'Full access to Approvals, Company Settings, Staff Roles, Pricing, Reports, Backups & Delete.'
+                  : 'Market, Office & Shop Staff Login — add entries for Admin approval. Deleting records is Admin-only.'}
               </div>
 
               {displayedError && (

@@ -1,4 +1,4 @@
-import type { AppAccessMode, UserProfile } from '../types/models';
+import type { AppAccessMode, AppState, ApprovalStatus, UserProfile, UserRole } from '../types/models';
 
 export const DEFAULT_OWNER_PIN = '1234';
 export const DEFAULT_MAX_STAFF_DISCOUNT_PERCENT = 10;
@@ -6,6 +6,8 @@ export const DEFAULT_MAX_STAFF_DISCOUNT_PERCENT = 10;
 export interface RolePermissions {
   isOwner: boolean;
   isStaff: boolean;
+  userRole: UserRole;
+  canApproveRecords: boolean;
   canViewProfit: boolean;
   canViewCostPrice: boolean;
   canBulkUpdatePrices: boolean;
@@ -19,6 +21,11 @@ export interface RolePermissions {
   canOverrideDiscount: boolean;
   maxDiscountPercent: number;
   canCreateInvoice: boolean;
+  canCreatePurchase: boolean;
+  canCreateProduct: boolean;
+  canCreateParty: boolean;
+  canRecordReturn: boolean;
+  canRecordExpense: boolean;
   canRecordReceipt: boolean;
   canRecordCheque: boolean;
 }
@@ -85,15 +92,51 @@ export function extractDistinctCreators<
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
+export function getEffectiveApprovalStatus(record: {
+  approvalStatus?: ApprovalStatus;
+}): ApprovalStatus {
+  return record.approvalStatus ?? 'approved';
+}
+
+export function countPendingApprovals(state: AppState): number {
+  let count = 0;
+  const lists: Array<Array<{ approvalStatus?: ApprovalStatus }>> = [
+    state.invoices,
+    state.purchases,
+    state.payments,
+    state.salesReturns,
+    state.expenses,
+    state.cheques ?? [],
+    state.parties,
+    state.products,
+  ];
+  for (const list of lists) {
+    for (const item of list) {
+      if (item.approvalStatus === 'pending') count += 1;
+    }
+  }
+  return count;
+}
+
 export function getRolePermissions(
   mode: AppAccessMode,
   maxStaffDiscountPercent?: number | null,
+  userRole?: UserRole | null,
 ): RolePermissions {
   const isOwner = mode === 'owner';
+  const effectiveRole: UserRole = isOwner
+    ? 'admin'
+    : userRole && userRole !== 'admin'
+      ? userRole
+      : 'staff';
+  const isMarket = !isOwner && effectiveRole === 'market';
   const staffLimit = normalizeMaxStaffDiscount(maxStaffDiscountPercent);
   return {
     isOwner,
     isStaff: !isOwner,
+    userRole: effectiveRole,
+    // Strictly Admin-only approvals & deletions — NO non-admin role can ever approve or delete
+    canApproveRecords: isOwner,
     canViewProfit: isOwner,
     canViewCostPrice: isOwner,
     canBulkUpdatePrices: isOwner,
@@ -106,8 +149,13 @@ export function getRolePermissions(
     canEditOpeningCash: isOwner,
     canOverrideDiscount: isOwner,
     maxDiscountPercent: isOwner ? 100 : staffLimit,
-    // Daily counter operations always accessible in both Owner & Staff modes
+    // Department-level operational creation permissions
     canCreateInvoice: true,
+    canCreatePurchase: !isMarket,
+    canCreateProduct: !isMarket,
+    canCreateParty: true,
+    canRecordReturn: !isMarket,
+    canRecordExpense: true,
     canRecordReceipt: true,
     canRecordCheque: true,
   };

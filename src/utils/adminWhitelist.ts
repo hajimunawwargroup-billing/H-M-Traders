@@ -1,4 +1,4 @@
-import type { UserRole } from '../types/models';
+import type { StaffDepartmentRole, UserRole } from '../types/models';
 
 const DEFAULT_ADMIN_EMAIL_WHITELIST: readonly string[] = [
   'hajimunawwargroup@gmail.com',
@@ -6,13 +6,59 @@ const DEFAULT_ADMIN_EMAIL_WHITELIST: readonly string[] = [
 
 export const SUB_ADMIN_EMAIL = 'mustafaischoolpakistan@gmail.com';
 
+export const STAFF_DEPARTMENT_ROLES: readonly StaffDepartmentRole[] = [
+  'market',
+  'office',
+  'shop',
+  'staff',
+];
+
 export function isSubAdminEmail(email: string | null | undefined): boolean {
   return typeof email === 'string' && email.trim().toLowerCase() === SUB_ADMIN_EMAIL;
 }
 
+export function isStaffRole(role: UserRole | null | undefined): boolean {
+  return role === 'market' || role === 'office' || role === 'shop' || role === 'staff';
+}
+
 export function resolveUserRole(role: unknown, email: string | null | undefined): UserRole {
   if (isSubAdminEmail(email)) return 'admin';
-  return role === 'staff' ? 'staff' : 'admin';
+  if (role === 'market' || role === 'office' || role === 'shop' || role === 'staff') {
+    return role;
+  }
+  return 'admin';
+}
+
+export function getRoleDisplayLabel(role: UserRole | null | undefined): string {
+  switch (role) {
+    case 'admin':
+      return 'Admin';
+    case 'market':
+      return 'Market Staff';
+    case 'office':
+      return 'Office Staff';
+    case 'shop':
+    case 'staff':
+      return 'Shop Staff';
+    default:
+      return 'Staff';
+  }
+}
+
+export function getRoleShortLabel(role: UserRole | null | undefined): string {
+  switch (role) {
+    case 'admin':
+      return 'Admin';
+    case 'market':
+      return 'Market';
+    case 'office':
+      return 'Office';
+    case 'shop':
+    case 'staff':
+      return 'Shop';
+    default:
+      return 'Staff';
+  }
 }
 
 function readRawAdminWhitelistEnv(): string {

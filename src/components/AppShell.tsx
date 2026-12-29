@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   BookOpen,
   ChevronDown,
+  ClipboardCheck,
   Cloud,
   FileText,
   LayoutDashboard,
@@ -32,6 +33,7 @@ import {
   resolveConnectivityStatus,
   type CloudSyncState,
 } from '../utils/networkStatus';
+import { getRoleDisplayLabel, getRoleShortLabel } from '../utils/adminWhitelist';
 import type { ThemeMode } from '../utils/theme';
 import { BrandLogo } from './BrandLogo';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -43,6 +45,7 @@ export interface AppShellProps {
   activeView: ViewId;
   company: CompanyProfile;
   lowStockCount: number;
+  pendingApprovalCount?: number;
   theme: ThemeMode;
   isOnline: boolean;
   hasPendingOfflineWrites?: boolean;
@@ -86,6 +89,7 @@ export function AppShell({
   activeView,
   company,
   lowStockCount,
+  pendingApprovalCount = 0,
   theme,
   isOnline,
   hasPendingOfflineWrites = false,
@@ -343,10 +347,14 @@ export function AppShell({
                   className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
                     userRole === 'admin'
                       ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300'
-                      : 'bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300'
+                      : userRole === 'market'
+                        ? 'bg-purple-100 text-purple-800 dark:bg-purple-950/70 dark:text-purple-300'
+                        : userRole === 'office'
+                          ? 'bg-sky-100 text-sky-800 dark:bg-sky-950/70 dark:text-sky-300'
+                          : 'bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300'
                   }`}
                 >
-                  {userRole}
+                  {getRoleShortLabel(userRole)}
                 </span>
               )}
             </div>
@@ -379,7 +387,7 @@ export function AppShell({
           Quick-Start Guide (Print)
         </button>
 
-        {accessMode === 'owner' && userRole !== 'staff' && (
+        {accessMode === 'owner' && userRole === 'admin' && (
           <button
             type="button"
             onClick={() => {
@@ -440,8 +448,8 @@ export function AppShell({
       {/* Main Column */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Top Bar (compact, single-row, <= 15% mobile height) */}
-        <header className="no-print sticky top-0 z-30 flex h-14 items-center justify-between gap-4 border-b border-slate-200 bg-white px-4 dark:border-slate-800 dark:bg-slate-900 lg:px-8">
-          <div className="flex min-w-0 items-center gap-3">
+        <header className="no-print sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 dark:border-slate-800 dark:bg-slate-900 sm:gap-4 sm:px-4 lg:px-8">
+          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
@@ -458,7 +466,7 @@ export function AppShell({
             </span>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             {/* Live Connectivity & Sync Status Pill + Control Panel */}
             <div className="relative">
               <button
@@ -537,24 +545,47 @@ export function AppShell({
               />
             </div>
 
+            {/* Admin Pending Approvals Quick Badge */}
+            {userRole === 'admin' && pendingApprovalCount > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  onNavigate('dashboard');
+                  window.setTimeout(() => {
+                    document.getElementById('pending-approvals-queue')?.scrollIntoView({
+                      behavior: 'smooth',
+                      block: 'start',
+                    });
+                  }, 120);
+                }}
+                data-testid="header-approvals-badge"
+                title={`${pendingApprovalCount} pending staff ${pendingApprovalCount === 1 ? 'entry' : 'entries'} awaiting Admin approval`}
+                className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-bold text-amber-900 hover:bg-amber-100 whitespace-nowrap dark:border-amber-700/80 dark:bg-amber-950/60 dark:text-amber-300"
+              >
+                <ClipboardCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span className="font-mono tabular-nums">{pendingApprovalCount}</span>
+                <span className="hidden md:inline">Pending</span>
+              </button>
+            )}
+
             {/* Authoritative Role Badge */}
             {userRole === 'admin' ? (
               <div
                 data-testid="role-badge-admin"
-                title="Signed in as verified Admin — full access enabled"
-                className="inline-flex items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 whitespace-nowrap dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300"
+                title="Signed in as verified Admin — full access, approvals & delete enabled"
+                className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-1.5 text-xs font-semibold text-emerald-800 whitespace-nowrap dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300 sm:gap-1.5 sm:px-2.5"
               >
                 <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-                <span>Admin</span>
+                <span className="hidden sm:inline">Admin</span>
               </div>
             ) : (
               <div
                 data-testid="staff-account-locked-badge"
-                title="Signed in with a Staff Account — Admin features are locked by Firebase Security Rules"
-                className="inline-flex items-center gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-900 whitespace-nowrap dark:border-amber-700/80 dark:bg-amber-950/60 dark:text-amber-300"
+                title={`Signed in as ${getRoleDisplayLabel(userRole)} — entries require Admin approval & deletion is Admin-only`}
+                className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs font-semibold text-amber-900 whitespace-nowrap dark:border-amber-700/80 dark:bg-amber-950/60 dark:text-amber-300 sm:gap-1.5 sm:px-2.5"
               >
                 <Lock className="h-3.5 w-3.5 text-amber-700 dark:text-amber-400" aria-hidden="true" />
-                <span>Staff Account</span>
+                <span>{getRoleShortLabel(userRole)}</span>
               </div>
             )}
 
@@ -563,7 +594,7 @@ export function AppShell({
               onClick={onToggleTheme}
               aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
               title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 dark:hover:text-white whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 dark:hover:text-white whitespace-nowrap sm:px-2.5"
             >
               {theme === 'dark' ? (
                 <>
@@ -582,17 +613,70 @@ export function AppShell({
               <button
                 type="button"
                 onClick={onQuickNewInvoice}
-                className="rounded-md bg-slate-900 px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white whitespace-nowrap"
+                className="rounded-md bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white whitespace-nowrap sm:px-3.5 sm:py-2"
               >
-                New Invoice
+                <span className="sm:hidden">+ Bill</span>
+                <span className="hidden sm:inline">New Invoice</span>
               </button>
             )}
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-[1200px] flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+        <main className="mx-auto w-full max-w-[1200px] flex-1 px-3 py-5 pb-24 sm:px-6 sm:py-6 lg:px-8 lg:py-8 lg:pb-8">
           {children}
         </main>
+
+        {/* Thumb-friendly Mobile Bottom Navigation Bar */}
+        <nav
+          aria-label="Mobile quick navigation"
+          data-testid="mobile-bottom-nav"
+          className="no-print fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur dark:border-slate-800 dark:bg-slate-900/95 lg:hidden"
+        >
+          <div className="grid grid-cols-5">
+            {(
+              [
+                { id: 'dashboard' as const, label: 'Home', icon: LayoutDashboard },
+                { id: 'inventory' as const, label: 'Stock', icon: Package },
+                { id: 'sales' as const, label: 'Sales', icon: FileText },
+                { id: 'accounts' as const, label: 'Ledger', icon: Users },
+              ] as const
+            ).map((item) => {
+              const Icon = item.icon;
+              const isActive = activeView === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => handleNavClick(item.id)}
+                  aria-current={isActive ? 'page' : undefined}
+                  className={`relative flex flex-col items-center justify-center gap-0.5 py-2 text-[10px] font-semibold transition-colors ${
+                    isActive
+                      ? 'text-blue-700 dark:text-blue-400'
+                      : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                  }`}
+                >
+                  <Icon className="h-4.5 w-4.5" aria-hidden="true" />
+                  <span>{item.label}</span>
+                  {item.id === 'inventory' && lowStockCount > 0 && (
+                    <span className="absolute right-3 top-1.5 h-2 w-2 rounded-full bg-amber-500" />
+                  )}
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              aria-label="Open more navigation options"
+              className="relative flex flex-col items-center justify-center gap-0.5 py-2 text-[10px] font-semibold text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
+            >
+              <Menu className="h-4.5 w-4.5" aria-hidden="true" />
+              <span>More</span>
+              {userRole === 'admin' && pendingApprovalCount > 0 && (
+                <span className="absolute right-3 top-1.5 h-2 w-2 rounded-full bg-amber-500" />
+              )}
+            </button>
+          </div>
+        </nav>
       </div>
     </div>
   );

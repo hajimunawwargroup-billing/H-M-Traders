@@ -17,12 +17,14 @@ import { ProductCombobox } from './ProductCombobox';
 import { UrduText } from './UrduText';
 import { getRecommendedRestockQty } from '../utils/lowStockAlerts';
 import { resolvePurchaseLineDefaults, sanitizeKgPerPcs } from '../utils/wholesaleProduct';
+import { ApprovalBadge, RolePill } from './ApprovalBadge';
 
 interface PurchasesViewProps {
   showForm: boolean;
   formSessionKey?: number;
   initialSupplierId?: string | null;
   accessMode?: AppAccessMode;
+  userRole?: import('../types/models').UserRole;
   prefillProducts: Product[];
   purchases: Purchase[];
   suppliers: Party[];
@@ -70,6 +72,7 @@ export function PurchasesView({
   formSessionKey = 0,
   initialSupplierId = null,
   accessMode = 'owner',
+  userRole,
   prefillProducts,
   purchases,
   suppliers,
@@ -79,7 +82,7 @@ export function PurchasesView({
   onCreatePurchase,
   onDeletePurchase,
 }: PurchasesViewProps) {
-  const perms = getRolePermissions(accessMode);
+  const perms = getRolePermissions(accessMode, undefined, userRole);
   const nextBillNo = getNextNumber('PUR-', purchases.map((p) => p.billNo), 2001);
   const [billNo, setBillNo] = useState(nextBillNo);
   const [supplierId, setSupplierId] = useState(
@@ -544,7 +547,7 @@ export function PurchasesView({
               ))}
             </select>
           )}
-          {onScanBillPhoto && (
+          {perms.canCreatePurchase && onScanBillPhoto && (
             <button
               type="button"
               onClick={onScanBillPhoto}
@@ -555,14 +558,16 @@ export function PurchasesView({
               Scan Bill Photo
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => onToggleForm(true)}
-            className="inline-flex items-center justify-center gap-2 rounded-md bg-blue-700 px-4 py-2.5 text-sm font-medium text-white hover:bg-blue-800 whitespace-nowrap dark:bg-blue-600 dark:hover:bg-blue-500"
-          >
-            <PackagePlus className="h-4 w-4" aria-hidden="true" />
-            Add Purchase (Stock In)
-          </button>
+          {perms.canCreatePurchase && (
+            <button
+              type="button"
+              onClick={() => onToggleForm(true)}
+              className="inline-flex items-center justify-center gap-2 rounded-md bg-blue-700 px-4 py-2.5 text-sm font-medium text-white hover:bg-blue-800 whitespace-nowrap dark:bg-blue-600 dark:hover:bg-blue-500"
+            >
+              <PackagePlus className="h-4 w-4" aria-hidden="true" />
+              Add Purchase (Stock In)
+            </button>
+          )}
         </div>
       </div>
 
@@ -596,10 +601,18 @@ export function PurchasesView({
                     {pur.billNo}
                   </td>
                   <td className="px-4 py-3 font-medium text-slate-900 dark:text-slate-100">
-                    <div>{pur.supplierName}</div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span>{pur.supplierName}</span>
+                      <ApprovalBadge
+                        status={pur.approvalStatus}
+                        rejectionReason={pur.rejectionReason}
+                        compact
+                      />
+                    </div>
                     {pur.createdByName && (
-                      <div className="mt-0.5 text-[11px] font-normal text-slate-500 dark:text-slate-400">
-                        by {pur.createdByName}
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                        <span>by {pur.createdByName}</span>
+                        {pur.createdByRole && <RolePill role={pur.createdByRole} />}
                       </div>
                     )}
                   </td>

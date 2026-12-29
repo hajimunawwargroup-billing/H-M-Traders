@@ -33,9 +33,10 @@ import {
   handleFirestoreError,
   OperationType,
 } from '../firebase';
-import type { UserProfile } from '../types/models';
+import type { StaffDepartmentRole, UserProfile } from '../types/models';
 import {
   hasExplicitAdminWhitelistEnv,
+  isStaffRole,
   isSubAdminEmail,
   isWhitelistedAdminEmail,
   resolveUserRole,
@@ -216,6 +217,7 @@ export interface CreateStaffAccountInput {
   email: string;
   password: string;
   workspaceId: string;
+  role?: StaffDepartmentRole;
 }
 
 /**
@@ -226,6 +228,10 @@ export async function createStaffAccount(input: CreateStaffAccountInput): Promis
   const cleanName = input.name.trim().slice(0, 120);
   const cleanEmail = input.email.trim().toLowerCase().slice(0, 160);
   const cleanPassword = input.password;
+  const staffRole: StaffDepartmentRole =
+    input.role === 'market' || input.role === 'office' || input.role === 'shop' || input.role === 'staff'
+      ? input.role
+      : 'shop';
 
   if (!cleanName) throw new Error('Staff full name is required.');
   if (!cleanEmail || !cleanEmail.includes('@')) throw new Error('Enter a valid staff email address.');
@@ -247,7 +253,7 @@ export async function createStaffAccount(input: CreateStaffAccountInput): Promis
         uid: staffUid,
         name: cleanName,
         email: cleanEmail,
-        role: 'staff',
+        role: staffRole,
         workspaceId: input.workspaceId,
         active: true,
         canViewAllRecords: false,
@@ -262,7 +268,7 @@ export async function createStaffAccount(input: CreateStaffAccountInput): Promis
       uid: staffUid,
       name: cleanName,
       email: cleanEmail,
-      role: 'staff',
+      role: staffRole,
       workspaceId: input.workspaceId,
       active: true,
       canViewAllRecords: false,
@@ -272,6 +278,24 @@ export async function createStaffAccount(input: CreateStaffAccountInput): Promis
   } finally {
     await signOut(secondaryAuth).catch(() => undefined);
     await disposeSecondaryAuthApp(secondaryApp);
+  }
+}
+
+export async function setStaffDepartmentRole(
+  targetUid: string,
+  role: StaffDepartmentRole,
+): Promise<void> {
+  if (!isStaffRole(role)) {
+    throw new Error('Invalid staff department role.');
+  }
+  const path = `users/${targetUid}`;
+  try {
+    await updateDoc(doc(db, 'users', targetUid), {
+      role,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
