@@ -5,7 +5,8 @@
 > **Firebase Project:** `gen-lang-client-0957663697` · **Live URL:** https://h-m-traders.vercel.app/  
 > **Autonomous Pipeline Skill:** `.agents/skills/hm-agents-orchestrator/SKILL.md`  
 > **Studio Operations Skill:** `.agents/skills/hm-studio-operations/SKILL.md`  
-> **Software Architect Skill:** `.agents/skills/hm-software-architect/SKILL.md`
+> **Software Architect Skill:** `.agents/skills/hm-software-architect/SKILL.md`  
+> **Memory Bank:** `project-docs/memory-bank.md`
 
 ## 1. Security & Access Control (Non-Negotiable)
 - **Whitelisted Admin Emails:** Only `hajimunawwargroup@gmail.com` (Primary Admin) and `mustafaischoolpakistan@gmail.com` (Sub-Admin) are allowed in `src/utils/adminWhitelist.ts` and `firestore.rules`. Never add or restore `asi@industry.com`.
@@ -38,3 +39,7 @@
   powershell -ExecutionPolicy Bypass -File .agents\skills\hm-agents-orchestrator\scripts\qa-gate.ps1
   ```
 - Never break Tailwind v4 light/dark mode styling, Urdu/English bilingual search/rendering, or mobile bottom navigation (`lg:hidden`).
+
+## 5. Branching & Fast-Track Resume
+- **Feature / Sandbox Branch Rule:** For any new feature, refactor, or multi-file change, create a short-lived branch (`feat/<topic>` or `fix/<topic>`) instead of committing directly to `main`. Run `qa-gate.ps1` + `ops-status.ps1` on that branch, and only merge/push to `origin/main` (triggering Vercel production deploy) after explicit user approval. Tiny 1-line doc/typo fixes may commit directly to `main` if approved.
+- **Fast-Track Resume:** At the start of a new or compacted session, read `project-docs/memory-bank.md` first to restore context immediately, and update it only after an approved task completes. Never store secrets, API keys, passwords, or `.env` values in `project-docs/memory-bank.md`.
