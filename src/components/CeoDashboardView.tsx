@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   Briefcase,
@@ -7,6 +7,8 @@ import {
   Eye,
   FileText,
   IndianRupee,
+  MapPin,
+  MessageSquare,
   RefreshCw,
   Store,
   TrendingUp,
@@ -17,9 +19,11 @@ import {
 } from 'lucide-react';
 import type {
   AppState,
+  FieldVisit,
   Invoice,
   Party,
   Payment,
+  StaffMessage,
   UserProfile,
   UserRole,
   ViewId,
@@ -29,9 +33,18 @@ import { formatCurrency, formatInvoiceDate, getTodayIso } from '../utils/calcula
 import { buildProfitFinancialReport } from '../utils/reports';
 import { ApprovalBadge, RolePill } from './ApprovalBadge';
 
+const LazyFieldTrackingView = lazy(() =>
+  import('./FieldTrackingView').then((m) => ({ default: m.FieldTrackingView })),
+);
+const LazyStaffChatPanel = lazy(() =>
+  import('./StaffChatPanel').then((m) => ({ default: m.StaffChatPanel })),
+);
+
 interface CeoDashboardViewProps {
   state: AppState;
   workspaceUsers: UserProfile[];
+  fieldVisits?: FieldVisit[];
+  staffMessages?: StaffMessage[];
   usersLoading?: boolean;
   onRefreshUsers?: () => void;
   onOpenInvoice: (invoice: Invoice) => void;
@@ -87,12 +100,15 @@ function maxIso(current: string | null, candidate: string | undefined): string |
 export function CeoDashboardView({
   state,
   workspaceUsers,
+  fieldVisits = [],
+  staffMessages = [],
   usersLoading = false,
   onRefreshUsers,
   onOpenInvoice,
   onNavigate,
 }: CeoDashboardViewProps) {
   const todayIso = getTodayIso();
+  const [ceoTab, setCeoTab] = useState<'overview' | 'tracking' | 'chat'>('overview');
   const [selectedUid, setSelectedUid] = useState<string | null>(null);
   const [drilldownTab, setDrilldownTab] = useState<DrilldownTab>('invoices');
 
@@ -485,7 +501,60 @@ export function CeoDashboardView({
         </div>
       </div>
 
-      {/* All Employees Grouped by Role */}
+      {/* CEO Watch Section Switcher */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3 dark:border-slate-800">
+        {(
+          [
+            { id: 'overview', label: 'Team & KPIs', icon: Users },
+            { id: 'tracking', label: `Field Tracking (${fieldVisits.length})`, icon: MapPin },
+            { id: 'chat', label: `Staff Chat Watch (${staffMessages.length})`, icon: MessageSquare },
+          ] as const
+        ).map((tab) => {
+          const Icon = tab.icon;
+          const active = ceoTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setCeoTab(tab.id)}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
+                active
+                  ? 'bg-indigo-600 text-white'
+                  : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {ceoTab === 'tracking' && (
+        <Suspense fallback={<div className="p-6 text-center text-xs text-slate-500">Loading Field Tracking…</div>}>
+          <LazyFieldTrackingView
+            visits={fieldVisits}
+            customers={state.parties.filter((p) => p.type === 'customer')}
+            workspaceUsers={workspaceUsers}
+            userRole="ceo"
+            readOnly
+          />
+        </Suspense>
+      )}
+
+      {ceoTab === 'chat' && (
+        <Suspense fallback={<div className="p-6 text-center text-xs text-slate-500">Loading Staff Chat Watch…</div>}>
+          <LazyStaffChatPanel
+            messages={staffMessages}
+            workspaceUsers={workspaceUsers}
+            invoices={state.invoices}
+            userRole="ceo"
+            readOnly
+          />
+        </Suspense>
+      )}
+
+      {ceoTab === 'overview' && (
       <div className="space-y-5">
         {groupedEmployees.map((group) => {
           const GroupIcon = group.icon;
@@ -591,6 +660,7 @@ export function CeoDashboardView({
           );
         })}
       </div>
+      )}
 
       {/* Read-Only Employee Drilldown Modal */}
       {selectedEmployee && (

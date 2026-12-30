@@ -24,6 +24,7 @@ import {
 } from '../utils/calculations';
 import { numberToWords } from '../utils/numberToWords';
 import { getCustomerLastRates } from '../utils/pricing';
+import type { ManualBillDraftPrefill } from '../utils/billScanClient';
 import {
   clampDiscountPercent,
   isQuantityTracked,
@@ -42,6 +43,7 @@ interface InvoiceBuilderProps {
   accessMode?: AppAccessMode;
   initialCustomerId?: string | null;
   initialProducts?: Product[];
+  initialScanDraft?: ManualBillDraftPrefill | null;
   editingInvoice?: Invoice | null;
   onScanBillPhoto?: () => void;
   onCancel: () => void;
@@ -73,6 +75,7 @@ export function InvoiceBuilder({
   accessMode = 'owner',
   initialCustomerId,
   initialProducts,
+  initialScanDraft,
   editingInvoice,
   onScanBillPhoto,
   onCancel,
@@ -83,23 +86,34 @@ export function InvoiceBuilder({
   const initialSavedCustomer =
     editingInvoice && !isWalkInCustomerId(editingInvoice.customerId)
       ? customers.find((c) => c.id === editingInvoice.customerId) ?? null
-      : initialCustomerId
-        ? customers.find((c) => c.id === initialCustomerId) ?? null
-        : null;
+      : initialScanDraft?.customerId
+        ? customers.find((c) => c.id === initialScanDraft.customerId) ?? null
+        : initialCustomerId
+          ? customers.find((c) => c.id === initialCustomerId) ?? null
+          : null;
 
   const [invoiceNo, setInvoiceNo] = useState(editingInvoice?.invoiceNo ?? nextInvoiceNo);
   const [customerId, setCustomerId] = useState(initialSavedCustomer?.id ?? '');
   const [customerInput, setCustomerInput] = useState(
-    editingInvoice?.customerName ?? initialSavedCustomer?.name ?? '',
+    editingInvoice?.customerName ??
+      initialSavedCustomer?.name ??
+      initialScanDraft?.customerName ??
+      '',
   );
   const [walkInAccountNo, setWalkInAccountNo] = useState(
     editingInvoice && isWalkInCustomerId(editingInvoice.customerId)
       ? editingInvoice.customerAccountNo
       : '',
   );
-  const [saveAsNewCustomer, setSaveAsNewCustomer] = useState(false);
+  const [walkInCity] = useState(initialScanDraft?.city ?? '');
+  const [walkInPhone] = useState(initialScanDraft?.customerPhone ?? '');
+  const [saveAsNewCustomer, setSaveAsNewCustomer] = useState(
+    Boolean(!editingInvoice && !initialSavedCustomer && initialScanDraft?.saveAsNewCustomer),
+  );
   const [customerDropdownOpen, setCustomerDropdownOpen] = useState(false);
-  const [date, setDate] = useState(editingInvoice?.date ?? today);
+  const [date, setDate] = useState(
+    editingInvoice?.date ?? (initialScanDraft?.date || today),
+  );
   const [termsDays, setTermsDays] = useState(
     String(
       editingInvoice?.termsDays ??
@@ -110,6 +124,21 @@ export function InvoiceBuilder({
   const [rows, setRows] = useState<(LineItemDraft & { id: string })[]>(() => {
     if (editingInvoice && editingInvoice.items.length > 0) {
       return editingInvoice.items.map((item) => ({ ...item }));
+    }
+    if (initialScanDraft && initialScanDraft.rows.length > 0) {
+      return initialScanDraft.rows.map((r) => ({
+        id: r.id,
+        productId: r.productId,
+        productName: r.productName,
+        urduName: r.urduName,
+        unit: r.unit,
+        quantity: r.quantity,
+        rate: r.rate,
+        taxPercent: r.taxPercent,
+        discountPercent: r.discountPercent,
+        discount: r.discount,
+        kgPerPcs: r.kgPerPcs,
+      }));
     }
     if (initialProducts && initialProducts.length > 0) {
       return initialProducts.map((product) => {
@@ -336,6 +365,8 @@ export function InvoiceBuilder({
             customerId: 'walk-in',
             customerName: typedCustomerName,
             customerAccountNo: walkInAccountNo.trim(),
+            customerPhone: walkInPhone.trim(),
+            customerCity: walkInCity.trim(),
             saveAsNewCustomer: !isEditing && saveAsNewCustomer,
           }),
       date,

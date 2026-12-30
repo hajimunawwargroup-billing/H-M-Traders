@@ -1,5 +1,6 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
+  Camera,
   Download,
   Eye,
   FilePlus2,
@@ -31,6 +32,11 @@ import {
 } from '../utils/customerSend';
 import { buildInvoicesCsv, triggerFileDownload } from '../utils/exportBackup';
 import { downloadCombinedInvoicesPdf } from '../utils/pdfExport';
+import {
+  matchScannedBillToDraft,
+  parseManualBillScanResult,
+  type ManualBillDraftPrefill,
+} from '../utils/billScanClient';
 import { InvoiceBuilder } from './InvoiceBuilder';
 import { InvoicePrintView } from './InvoicePrintView';
 import { ApprovalBadge, RolePill } from './ApprovalBadge';
@@ -98,6 +104,53 @@ export function SalesView({
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [bulkPdfBusy, setBulkPdfBusy] = useState(false);
   const [sendingRowId, setSendingRowId] = useState<string | null>(null);
+  const [manualScanBusy, setManualScanBusy] = useState(false);
+  const [scanDraft, setScanDraft] = useState<ManualBillDraftPrefill | null>(null);
+  const [scanDraftNonce, setScanDraftNonce] = useState(0);
+  const manualBillInputRef = useRef<HTMLInputElement>(null);
+
+  const handleManualBillPhotoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setManualScanBusy(true);
+    try {
+      const { compressBillPhotoFile } = await import('../utils/billPhotoCompress');
+      const compressed = await compressBillPhotoFile(file, 1280, 0.75);
+      const res = await fetch('/api/scan-bill', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          imageBase64: compressed.base64Data,
+          mimeType: compressed.mimeType,
+        }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(
+          typeof payload?.error === 'string'
+            ? payload.error
+            : 'Could not scan manual bill photo.',
+        );
+      }
+      const parsed = parseManualBillScanResult(payload);
+      const draft = matchScannedBillToDraft(parsed, products, customers);
+      setScanDraft(draft);
+      setScanDraftNonce((n) => n + 1);
+      onChangeMode('new', null);
+      onToast?.(
+        `Scanned ${draft.totalScannedItems} item(s) (${draft.matchedCount} matched in catalog). Review & save.`,
+      );
+    } catch (err) {
+      onToast?.(
+        err instanceof Error ? err.message : 'Manual bill photo scan failed.',
+        'error',
+      );
+    } finally {
+      setManualScanBusy(false);
+    }
+  };
 
   const creatorOptions = useMemo(
     () => extractDistinctCreators([...invoices, ...salesReturns]),
@@ -142,8 +195,9 @@ export function SalesView({
 
   if (mode === 'new') {
     const nextNo = getNextNumber('', invoices.map((i) => i.invoiceNo), 11);
-    const prefillKey =
-      initialProducts && initialProducts.length > 0
+    const prefillKey = scanDraft
+      ? `scan-${scanDraftNonce}`
+      : initialProducts && initialProducts.length > 0
         ? `sel-${initialProducts.map((p) => p.id).join('-')}`
         : (initialCustomerId ?? 'new-default');
     return (
@@ -157,9 +211,16 @@ export function SalesView({
         accessMode={accessMode}
         initialCustomerId={initialCustomerId}
         initialProducts={initialProducts}
+        initialScanDraft={scanDraft}
         onScanBillPhoto={onScanBillPhoto}
-        onCancel={() => onChangeMode('list', null)}
-        onSave={onCreateInvoice}
+        onCancel={() => {
+          setScanDraft(null);
+          onChangeMode('list', null);
+        }}
+        onSave={(input) => {
+          setScanDraft(null);
+          onCreateInvoice(input);
+        }}
       />
     );
   }
@@ -312,7 +373,34 @@ export function SalesView({
             <Download className="h-4 w-4 text-slate-500 dark:text-slate-400" aria-hidden="true" />
             Export CSV
           </button>
-          {onScanBillPhoto && (
+          {perms.canCreateInvoice && (
+            <>
+              <input
+                ref={manualBillInputRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                onChange={(e) => void handleManualBillPhotoChange(e)}
+                className="hidden"
+                aria-label="Capture or select manual bill photo"
+              />
+              <button
+                type="button"
+                disabled={manualScanBusy}
+                onClick={() => manualBillInputRef.current?.click()}
+                data-testid="scan-manual-bill-photo-btn"
+                className="inline-flex items-center justify-center gap-1.5 rounded-md border border-purple-300 bg-purple-50/80 px-3.5 py-2.5 text-sm font-medium text-purple-800 hover:bg-purple-100 disabled:opacity-60 whitespace-nowrap dark:border-purple-800/80 dark:bg-purple-950/50 dark:text-purple-300 dark:hover:bg-purple-950"
+              >
+                {manualScanBusy ? (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Camera className="h-4 w-4" aria-hidden="true" />
+                )}
+                {manualScanBusy ? 'Scanning Bill…' : 'Scan Manual Bill Photo'}
+              </button>
+            </>
+          )}
+          {onScanBillPhoto && perms.canCreateInvoice && (
             <button
               type="button"
               onClick={onScanBillPhoto}

@@ -8,6 +8,8 @@ export type AppRoute =
   | '/purchases'
   | '/ledger'
   | '/reports'
+  | '/tracking'
+  | '/chat'
   | '/settings';
 
 export interface RouteGuardResult {
@@ -26,6 +28,8 @@ const KNOWN_ROUTE_MAP: Readonly<Record<string, AppRoute>> = {
   '/ledger': '/ledger',
   '/accounts': '/ledger',
   '/reports': '/reports',
+  '/tracking': '/tracking',
+  '/chat': '/chat',
   '/settings': '/settings',
 };
 
@@ -64,6 +68,10 @@ export function viewIdToRoute(view: ViewId): AppRoute {
       return '/ledger';
     case 'reports':
       return '/reports';
+    case 'tracking':
+      return '/tracking';
+    case 'chat':
+      return '/chat';
     default:
       return '/dashboard';
   }
@@ -85,6 +93,10 @@ export function routeToViewId(route: AppRoute): ViewId {
       return 'accounts';
     case '/reports':
       return 'reports';
+    case '/tracking':
+      return 'tracking';
+    case '/chat':
+      return 'chat';
     case '/':
     case '/dashboard':
     case '/settings':

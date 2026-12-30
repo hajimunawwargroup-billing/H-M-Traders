@@ -10,7 +10,9 @@ import {
   Loader2,
   Lock,
   LogOut,
+  MapPin,
   Menu,
+  MessageSquare,
   Moon,
   Package,
   Settings,
@@ -47,6 +49,7 @@ export interface AppShellProps {
   company: CompanyProfile;
   lowStockCount: number;
   pendingApprovalCount?: number;
+  unreadChatCount?: number;
   theme: ThemeMode;
   isOnline: boolean;
   hasPendingOfflineWrites?: boolean;
@@ -84,6 +87,8 @@ const NAV_ITEMS: { id: ViewId; label: string; shortcut: string; icon: typeof Lay
   { id: 'purchases', label: 'Purchases', shortcut: 'B', icon: ShoppingCart },
   { id: 'accounts', label: 'Accounts Ledger', shortcut: 'A', icon: Users },
   { id: 'reports', label: 'Cash Book & Reports', shortcut: 'R', icon: BookOpen },
+  { id: 'tracking', label: 'Field Tracking', shortcut: 'T', icon: MapPin },
+  { id: 'chat', label: 'Team Chat', shortcut: 'C', icon: MessageSquare },
 ];
 
 export function AppShell({
@@ -91,6 +96,7 @@ export function AppShell({
   company,
   lowStockCount,
   pendingApprovalCount = 0,
+  unreadChatCount = 0,
   theme,
   isOnline,
   hasPendingOfflineWrites = false,
@@ -251,6 +257,10 @@ export function AppShell({
                   }`}
                 >
                   {lowStockCount}
+                </span>
+              ) : item.id === 'chat' && unreadChatCount > 0 ? (
+                <span className="rounded-full bg-blue-600 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
+                  {unreadChatCount}
                 </span>
               ) : (
                 <span

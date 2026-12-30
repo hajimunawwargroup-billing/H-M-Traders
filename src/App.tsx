@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import { Loader2 } from 'lucide-react';
 import {
@@ -18,6 +18,7 @@ import type {
   AuditActor,
   Cheque,
   Expense,
+  FieldVisit,
   Invoice,
   Party,
   PartyType,
@@ -26,6 +27,7 @@ import type {
   ProductCategory,
   Purchase,
   SalesReturn,
+  StaffMessage,
   SyncErrorEntry,
   UserProfile,
   ViewId,
@@ -50,6 +52,18 @@ import {
   commitPurchaseTransaction,
   commitSalesReturnTransaction,
 } from './store/firestoreTransactions';
+import {
+  createFieldVisitDoc,
+  markStaffMessagesRead,
+  sendStaffMessageDoc,
+  subscribeFieldVisits,
+  subscribeStaffMessages,
+} from './store/fieldOpsSync';
+import {
+  buildFieldVisitPayload,
+  captureOptionalGpsPosition,
+  countUnreadStaffMessages,
+} from './utils/fieldOps';
 import {
   restoreFirestoreEnvelopeToCloud,
   restoreLegacyStateToCloud,
@@ -124,6 +138,13 @@ import { BrandLogo } from './components/BrandLogo';
 import { LandingPage } from './components/LandingPage';
 import { DashboardView } from './components/DashboardView';
 import { CeoDashboardView } from './components/CeoDashboardView';
+
+const LazyFieldTrackingView = lazy(() =>
+  import('./components/FieldTrackingView').then((m) => ({ default: m.FieldTrackingView })),
+);
+const LazyStaffChatPanel = lazy(() =>
+  import('./components/StaffChatPanel').then((m) => ({ default: m.StaffChatPanel })),
+);
 import { InventoryView } from './components/InventoryView';
 import { SalesView, type SalesSubView } from './components/SalesView';
 import { PurchasesView } from './components/PurchasesView';
@@ -180,6 +201,8 @@ export function App() {
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [workspaceUsers, setWorkspaceUsers] = useState<UserProfile[]>([]);
   const [workspaceUsersLoading, setWorkspaceUsersLoading] = useState(false);
+  const [fieldVisits, setFieldVisits] = useState<FieldVisit[]>([]);
+  const [staffMessages, setStaffMessages] = useState<StaffMessage[]>([]);
   const loginIntentRef = useRef<'admin' | 'staff' | undefined>(undefined);
   const lastAuthUidRef = useRef<string | null>(null);
   const activeSessionRef = useRef<{ wsId: string; uid: string } | null>(null);
@@ -221,6 +244,11 @@ export function App() {
   const pendingApprovalCount = useMemo(
     () => (perms.canApproveRecords ? countPendingApprovals(state) : 0),
     [perms.canApproveRecords, state],
+  );
+
+  const unreadChatCount = useMemo(
+    () => countUnreadStaffMessages(staffMessages, userProfile?.role, cloudUser?.uid),
+    [staffMessages, userProfile?.role, cloudUser?.uid],
   );
 
   // Sub-view states
@@ -449,6 +477,8 @@ export function App() {
         setCloudUser(null);
         setUserProfile(null);
         setWorkspaceUsers([]);
+        setFieldVisits([]);
+        setStaffMessages([]);
         setAccessMode('staff');
         setPendingWriteCount(0);
         setLastSyncedAt(null);
@@ -508,7 +538,7 @@ export function App() {
           setImportModalOpen(false);
         }
 
-        if (profile.role === 'ceo') {
+        if (profile.role === 'ceo' || profile.role === 'admin') {
           setWorkspaceUsersLoading(true);
           void listWorkspaceUsers(wsId)
             .then((users) => {
@@ -576,6 +606,34 @@ export function App() {
             },
           },
         );
+        const unsubVisits = subscribeFieldVisits(
+          wsId,
+          profile.role,
+          user.uid,
+          (list) => {
+            if (active) setFieldVisits(list);
+          },
+          (err) => {
+            if (active) appendSyncError(err, 'fieldVisits');
+          },
+        );
+        const unsubMessages = subscribeStaffMessages(
+          wsId,
+          profile.role,
+          user.uid,
+          (list) => {
+            if (active) setStaffMessages(list);
+          },
+          (err) => {
+            if (active) appendSyncError(err, 'staffMessages');
+          },
+        );
+        const prevUnsubCloud = unsubCloud;
+        unsubCloud = () => {
+          if (prevUnsubCloud) prevUnsubCloud();
+          unsubVisits();
+          unsubMessages();
+        };
       } catch (err) {
         loginIntentRef.current = undefined;
         if (!active) return;
@@ -1082,6 +1140,27 @@ export function App() {
         setCloudSyncState('synced');
       }
 
+      // Non-blocking optional GPS + city visit check-in when market staff creates an invoice
+      if (userProfile?.role === 'market' && currentActor && activeWorkspaceId) {
+        const partyCity =
+          createdParty?.city ||
+          input.customerCity ||
+          next.parties.find((p) => p.id === invoice.customerId)?.city ||
+          'Field Visit';
+        void captureOptionalGpsPosition(4000).then((gps) => {
+          const visit = buildFieldVisitPayload({
+            actor: currentActor,
+            partyId: createdParty?.id ?? (invoice.customerId !== 'walk-in' ? invoice.customerId : undefined),
+            partyName: invoice.customerName,
+            city: partyCity,
+            areaNote: `Invoice #${invoice.invoiceNo}`,
+            gps,
+            linkedInvoiceId: invoice.id,
+          });
+          return createFieldVisitDoc(activeWorkspaceId, visit);
+        }).catch(() => undefined);
+      }
+
       setState(next);
       setSelectedInvoiceId(invoice.id);
       setSalesMode('preview');
@@ -1248,6 +1327,21 @@ export function App() {
     setPartyModalOpen(false);
     setEditingParty(null);
     showToast(input.id ? `Updated ${party.name}` : `Added ${party.name}`);
+
+    // Non-blocking optional GPS + city check-in when market staff adds a new client
+    if (!input.id && userProfile?.role === 'market' && currentActor && activeWorkspaceId) {
+      void captureOptionalGpsPosition(4000).then((gps) => {
+        const visit = buildFieldVisitPayload({
+          actor: currentActor,
+          partyId: party.id,
+          partyName: party.name,
+          city: party.city || 'Field Visit',
+          areaNote: party.address || 'New client added',
+          gps,
+        });
+        return createFieldVisitDoc(activeWorkspaceId, visit);
+      }).catch(() => undefined);
+    }
   };
 
   const handleDeleteParty = (party: Party, onDeleted?: () => void) => {
@@ -1566,6 +1660,7 @@ export function App() {
         company={scopedState.company}
         lowStockCount={lowStockCount}
         pendingApprovalCount={pendingApprovalCount}
+        unreadChatCount={unreadChatCount}
         theme={theme}
         isOnline={isOnline}
         hasPendingOfflineWrites={hasPendingOfflineWrites}
@@ -1601,6 +1696,8 @@ export function App() {
             <CeoDashboardView
               state={scopedState}
               workspaceUsers={workspaceUsers}
+              fieldVisits={fieldVisits}
+              staffMessages={staffMessages}
               usersLoading={workspaceUsersLoading}
               onRefreshUsers={() => {
                 if (!activeWorkspaceId) return;
@@ -1852,6 +1949,67 @@ export function App() {
               setPaymentModalOpen(true);
             }}
           />
+        )}
+
+        {activeView === 'tracking' && (
+          <Suspense
+            fallback={
+              <div className="p-8 text-center text-sm text-slate-500">
+                Loading Field Tracking…
+              </div>
+            }
+          >
+            <LazyFieldTrackingView
+              visits={fieldVisits}
+              customers={scopedCustomers}
+              workspaceUsers={workspaceUsers}
+              currentActor={currentActor}
+              userRole={userProfile.role}
+              readOnly={userProfile.role === 'ceo'}
+              onCreateVisit={
+                activeWorkspaceId && userProfile.role !== 'ceo'
+                  ? async (visit) => {
+                      await createFieldVisitDoc(activeWorkspaceId, visit);
+                    }
+                  : undefined
+              }
+              onToast={showToast}
+            />
+          </Suspense>
+        )}
+
+        {activeView === 'chat' && (
+          <Suspense
+            fallback={
+              <div className="p-8 text-center text-sm text-slate-500">
+                Loading Team Chat…
+              </div>
+            }
+          >
+            <LazyStaffChatPanel
+              messages={staffMessages}
+              workspaceUsers={workspaceUsers}
+              invoices={scopedState.invoices}
+              currentActor={currentActor}
+              userRole={userProfile.role}
+              readOnly={userProfile.role === 'ceo'}
+              onSendMessage={
+                activeWorkspaceId && userProfile.role !== 'ceo'
+                  ? async (msg) => {
+                      await sendStaffMessageDoc(activeWorkspaceId, msg);
+                    }
+                  : undefined
+              }
+              onMarkThreadRead={
+                activeWorkspaceId && userProfile.role !== 'ceo'
+                  ? async (ids, reader) => {
+                      await markStaffMessagesRead(activeWorkspaceId, ids, reader);
+                    }
+                  : undefined
+              }
+              onToast={showToast}
+            />
+          </Suspense>
         )}
       </AppShell>
 

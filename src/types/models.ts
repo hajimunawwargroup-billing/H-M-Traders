@@ -1,4 +1,12 @@
-export type ViewId = 'dashboard' | 'inventory' | 'sales' | 'purchases' | 'accounts' | 'reports';
+export type ViewId =
+  | 'dashboard'
+  | 'inventory'
+  | 'sales'
+  | 'purchases'
+  | 'accounts'
+  | 'reports'
+  | 'tracking'
+  | 'chat';
 
 export type ProductCategory = string;
 
@@ -73,6 +81,38 @@ export interface SyncErrorEntry {
   operation: string;
   path: string | null;
   message: string;
+}
+
+export interface FieldVisit {
+  id: string;
+  uid: string;
+  staffName: string;
+  role: UserRole;
+  partyId?: string;
+  partyName: string;
+  city: string;
+  areaNote: string;
+  lat?: number;
+  lng?: number;
+  accuracyMeters?: number;
+  timestamp: string;
+  linkedInvoiceId?: string;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface StaffMessage {
+  id: string;
+  threadStaffUid: string;
+  threadStaffName: string;
+  senderUid: string;
+  senderName: string;
+  senderRole: UserRole;
+  text: string;
+  linkedInvoiceId?: string;
+  createdAt: string;
+  readByAdmin: boolean;
+  readByStaff: boolean;
 }
 
 export type SalesReturnCondition = 'resellable' | 'damaged';

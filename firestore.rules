@@ -541,6 +541,59 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidFieldVisit(data, workspaceId) {
+      return data.keys().hasAll([
+          'ownerId', 'uid', 'staffName', 'role', 'partyName', 'city',
+          'areaNote', 'timestamp', 'createdBy', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'uid', 'staffName', 'role', 'partyId', 'partyName',
+          'city', 'areaNote', 'lat', 'lng', 'accuracyMeters', 'timestamp',
+          'linkedInvoiceId', 'createdBy', 'createdAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == workspaceId
+        && isValidId(data.uid)
+        && isNonEmptyStr(data.staffName, 120)
+        && data.role in ['admin', 'market', 'office', 'shop', 'staff']
+        && (!('partyId' in data) || isStr(data.partyId, 128))
+        && isStr(data.partyName, 160)
+        && isNonEmptyStr(data.city, 100)
+        && isStr(data.areaNote, 300)
+        && (!('lat' in data) || (isNum(data.lat) && data.lat >= -90 && data.lat <= 90))
+        && (!('lng' in data) || (isNum(data.lng) && data.lng >= -180 && data.lng <= 180))
+        && (!('accuracyMeters' in data) || isNonNegNum(data.accuracyMeters))
+        && isNonEmptyStr(data.timestamp, 40)
+        && (!('linkedInvoiceId' in data) || isStr(data.linkedInvoiceId, 128))
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidStaffMessage(data, workspaceId) {
+      return data.keys().hasAll([
+          'ownerId', 'threadStaffUid', 'threadStaffName', 'senderUid',
+          'senderName', 'senderRole', 'text', 'createdAt',
+          'readByAdmin', 'readByStaff'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'threadStaffUid', 'threadStaffName', 'senderUid',
+          'senderName', 'senderRole', 'text', 'linkedInvoiceId',
+          'createdAt', 'readByAdmin', 'readByStaff'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == workspaceId
+        && isValidId(data.threadStaffUid)
+        && isNonEmptyStr(data.threadStaffName, 120)
+        && isValidId(data.senderUid)
+        && isNonEmptyStr(data.senderName, 120)
+        && data.senderRole in ['admin', 'market', 'office', 'shop', 'staff']
+        && isNonEmptyStr(data.text, 1000)
+        && (!('linkedInvoiceId' in data) || isStr(data.linkedInvoiceId, 128))
+        && data.createdAt is timestamp
+        && data.readByAdmin is bool
+        && data.readByStaff is bool;
+    }
+
     // ------------------------------------------------------------------
     // RBAC User Profiles (`/users/{userId}`)
     // ------------------------------------------------------------------
@@ -1130,6 +1183,117 @@ service cloud.firestore {
 
         allow delete: if isWorkspaceAdmin(workspaceId)
           && isValidId(chequeId)
+          && existing().ownerId == workspaceId
+          && hasValidParentWorkspace(workspaceId);
+      }
+
+      match /fieldVisits/{visitId} {
+        allow get: if isValidId(visitId)
+          && hasValidParentWorkspace(workspaceId)
+          && (
+            canReadWorkspaceAll(workspaceId)
+            || (
+              isWorkspaceStaff(workspaceId)
+              && existing().createdBy == request.auth.uid
+            )
+          );
+
+        allow list: if existing().ownerId == workspaceId
+          && hasValidParentWorkspace(workspaceId)
+          && (
+            canReadWorkspaceAll(workspaceId)
+            || (
+              isWorkspaceStaff(workspaceId)
+              && existing().createdBy == request.auth.uid
+            )
+          );
+
+        allow create: if isValidId(visitId)
+          && isValidFieldVisit(incoming(), workspaceId)
+          && incoming().createdAt == request.time
+          && hasValidParentWorkspace(workspaceId)
+          && (
+            (
+              isWorkspaceAdmin(workspaceId)
+              && incoming().createdBy == request.auth.uid
+            )
+            || (
+              isWorkspaceStaff(workspaceId)
+              && incoming().createdBy == request.auth.uid
+              && incoming().uid == request.auth.uid
+              && incoming().role in ['market', 'office', 'shop', 'staff']
+            )
+          );
+
+        // Visits are immutable append-only check-ins; zero updates allowed
+        allow update: if false;
+
+        allow delete: if isWorkspaceAdmin(workspaceId)
+          && isValidId(visitId)
+          && existing().ownerId == workspaceId
+          && hasValidParentWorkspace(workspaceId);
+      }
+
+      match /staffMessages/{messageId} {
+        allow get: if isValidId(messageId)
+          && hasValidParentWorkspace(workspaceId)
+          && (
+            canReadWorkspaceAll(workspaceId)
+            || (
+              isWorkspaceStaff(workspaceId)
+              && existing().threadStaffUid == request.auth.uid
+            )
+          );
+
+        allow list: if existing().ownerId == workspaceId
+          && hasValidParentWorkspace(workspaceId)
+          && (
+            canReadWorkspaceAll(workspaceId)
+            || (
+              isWorkspaceStaff(workspaceId)
+              && existing().threadStaffUid == request.auth.uid
+            )
+          );
+
+        allow create: if isValidId(messageId)
+          && isValidStaffMessage(incoming(), workspaceId)
+          && incoming().createdAt == request.time
+          && hasValidParentWorkspace(workspaceId)
+          && (
+            (
+              isWorkspaceAdmin(workspaceId)
+              && incoming().senderUid == request.auth.uid
+              && incoming().senderRole == 'admin'
+            )
+            || (
+              isWorkspaceStaff(workspaceId)
+              && incoming().threadStaffUid == request.auth.uid
+              && incoming().senderUid == request.auth.uid
+              && incoming().senderRole in ['market', 'office', 'shop', 'staff']
+            )
+          );
+
+        allow update: if isValidId(messageId)
+          && isValidStaffMessage(incoming(), workspaceId)
+          && hasValidParentWorkspace(workspaceId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().threadStaffUid == existing().threadStaffUid
+          && incoming().senderUid == existing().senderUid
+          && incoming().createdAt == existing().createdAt
+          && (
+            (
+              isWorkspaceAdmin(workspaceId)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['readByAdmin'])
+            )
+            || (
+              isWorkspaceStaff(workspaceId)
+              && existing().threadStaffUid == request.auth.uid
+              && incoming().diff(existing()).affectedKeys().hasOnly(['readByStaff'])
+            )
+          );
+
+        allow delete: if isWorkspaceAdmin(workspaceId)
+          && isValidId(messageId)
           && existing().ownerId == workspaceId
           && hasValidParentWorkspace(workspaceId);
       }

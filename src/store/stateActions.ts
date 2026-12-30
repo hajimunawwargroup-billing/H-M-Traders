@@ -691,6 +691,8 @@ export interface CreateInvoiceInput {
   customerId?: string;
   customerName?: string;
   customerAccountNo?: string;
+  customerPhone?: string;
+  customerCity?: string;
   saveAsNewCustomer?: boolean;
   date: string;
   termsDays: number;
@@ -736,9 +738,9 @@ export function createInvoice(
         type: 'customer',
         name: cleanWalkInName,
         urduName: '',
-        phone: '',
+        phone: (input.customerPhone ?? '').trim().slice(0, 40),
         address: '',
-        city: '',
+        city: (input.customerCity ?? '').trim().slice(0, 80),
         accountNo: (input.customerAccountNo ?? '').trim(),
         openingBalance: 0,
         creditTermsDays: Math.max(0, Math.round(input.termsDays)),
