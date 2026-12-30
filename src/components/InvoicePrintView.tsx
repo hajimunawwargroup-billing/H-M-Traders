@@ -346,13 +346,17 @@ export function InvoicePrintView({
         docMode === 'invoice' ? sheetRef.current : null,
       );
       if (result.method === 'desktop_whatsapp') {
-        onToast?.('PDF downloaded — attach it in the opened WhatsApp chat');
+        onToast?.(
+          result.copiedToClipboard
+            ? 'Invoice picture copied — press Ctrl+V in WhatsApp chat (PNG also saved)'
+            : 'Invoice picture (.png) saved — attach it in the opened WhatsApp chat',
+        );
       } else if (result.method === 'native_share') {
-        onToast?.(`Shared Invoice #${invoice.invoiceNo} PDF`);
+        onToast?.(`Shared Invoice #${invoice.invoiceNo} picture`);
       }
     } catch (err) {
       onToast?.(
-        err instanceof Error ? err.message : 'Could not prepare invoice PDF.',
+        err instanceof Error ? err.message : 'Could not prepare invoice picture.',
         'error',
       );
     } finally {

@@ -44,12 +44,16 @@ export const SendQueueModal: React.FC<SendQueueModalProps> = ({
         setSentIds((prev) => (prev.includes(inv.id) ? prev : [...prev, inv.id]));
       }
       if (result.method === 'desktop_whatsapp') {
-        onToast('PDF downloaded — attach it in the opened WhatsApp chat');
+        onToast(
+          result.copiedToClipboard
+            ? 'Invoice picture copied — press Ctrl+V in WhatsApp chat (PNG also saved)'
+            : 'Invoice picture (.png) saved — attach it in the opened WhatsApp chat',
+        );
       } else if (result.method === 'native_share') {
-        onToast(`Shared Invoice #${inv.invoiceNo} PDF`);
+        onToast(`Shared Invoice #${inv.invoiceNo} picture`);
       }
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Failed to prepare invoice PDF.');
+      onToast(err instanceof Error ? err.message : 'Failed to prepare invoice picture.');
     } finally {
       setBusyId(null);
     }

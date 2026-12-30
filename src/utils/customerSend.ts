@@ -1,7 +1,7 @@
 import type { CompanyProfile, Invoice } from '../types/models';
 import { formatFixedAmount, formatInvoiceDate } from './calculations';
 import { numberToWords } from './numberToWords';
-import { generateInvoicePdfFile, triggerBlobDownload } from './pdfExport';
+import { triggerBlobDownload } from './pdfExport';
 import { buildWhatsAppShareUrl, formatWhatsAppInvoiceMessage } from './whatsapp';
 
 export function toggleSelectionId(selectedIds: string[], id: string): string[] {
@@ -73,22 +73,27 @@ export function buildInvoiceEmailUrl(
 }
 
 export type SendCustomerResult =
-  | { method: 'native_share'; filename: string }
-  | { method: 'desktop_whatsapp'; filename: string }
-  | { method: 'cancelled'; filename: string };
+  | { method: 'native_share'; filename: string; format: 'image' }
+  | { method: 'desktop_whatsapp'; filename: string; format: 'image'; copiedToClipboard: boolean }
+  | { method: 'cancelled'; filename: string; format: 'image' };
 
 /**
- * Primary "Send to Customer" flow:
- * - On mobile / browsers supporting Web Share API with files: shares the generated PDF File + summary text directly.
- * - On desktop PCs: downloads the A4 PDF AND opens the customer's +92 WhatsApp chat with itemized summary.
+ * Primary "Send to Customer" WhatsApp flow (ADR-001):
+ * - Renders a crisp high-DPI native Canvas2D PNG picture of the invoice (zero PDF corruption).
+ * - On mobile / browsers supporting Web Share API with files: shares the PNG picture + caption directly to WhatsApp.
+ * - On desktop PCs: copies the PNG picture to clipboard (`Ctrl+V` ready in WhatsApp Web), downloads a backup copy,
+ *   and opens the customer's +92 WhatsApp chat with itemized summary.
  */
 export async function sendInvoiceToCustomer(
   invoice: Invoice,
   company: CompanyProfile,
-  sourceElement?: HTMLElement | null,
+  _sourceElement?: HTMLElement | null,
   overridePhone?: string,
 ): Promise<SendCustomerResult> {
-  const { file, blob, filename } = await generateInvoicePdfFile(invoice, company, sourceElement);
+  const { generateInvoiceImageFile, copyImageBlobToClipboard } = await import(
+    './invoiceImageExport'
+  );
+  const { file, blob, filename } = await generateInvoiceImageFile(invoice, company, 'png');
   const message = formatWhatsAppInvoiceMessage(invoice, company);
 
   const nav = typeof navigator !== 'undefined' ? navigator : undefined;
@@ -109,17 +114,18 @@ export async function sendInvoiceToCustomer(
         text: message,
         files: [file],
       });
-      return { method: 'native_share', filename };
+      return { method: 'native_share', filename, format: 'image' };
     } catch (err) {
       if ((err as { name?: string })?.name === 'AbortError') {
-        return { method: 'cancelled', filename };
+        return { method: 'cancelled', filename, format: 'image' };
       }
-      // Fall through to desktop download + WhatsApp chat
+      // Fall through to desktop clipboard copy + download + WhatsApp chat
     }
   }
 
+  const copiedToClipboard = await copyImageBlobToClipboard(blob);
   triggerBlobDownload(blob, filename);
   const waUrl = buildWhatsAppShareUrl(overridePhone ?? invoice.customerPhone, message);
   openExternalLinkSafely(waUrl, true);
-  return { method: 'desktop_whatsapp', filename };
+  return { method: 'desktop_whatsapp', filename, format: 'image', copiedToClipboard };
 }
