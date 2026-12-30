@@ -190,7 +190,7 @@ export const QuickStartGuideModal: React.FC<QuickStartGuideModalProps> = ({
               </div>
             </div>
             <div className="text-[11px] text-slate-300 print:text-slate-800">
-              {HOSTING_METADATA.supportHours} · Hosted on Netlify + Firebase
+              {HOSTING_METADATA.supportHours} · Hosted on Vercel + Firebase
             </div>
           </div>
         </div>

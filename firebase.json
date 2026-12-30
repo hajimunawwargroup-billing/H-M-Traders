@@ -8,7 +8,7 @@
         "supportEmail": "hajimunawwargroup@gmail.com",
         "authorizedRedirectUris": [
           "https://gen-lang-client-0957663697.firebaseapp.com/__/auth/handler",
-          "https://hm-traders.netlify.app",
+          "https://h-m-traders.vercel.app",
           "http://localhost:3000"
         ]
       }

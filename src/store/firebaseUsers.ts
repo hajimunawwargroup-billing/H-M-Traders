@@ -70,7 +70,7 @@ export function mapFirebaseAuthError(error: unknown): string {
     case 'auth/cancelled-popup-request':
       return 'Sign-in popup was closed before completing.';
     case 'auth/unauthorized-domain':
-      return 'This domain is not authorized for Google Sign-In yet. Add the domain (e.g. hm-traders.netlify.app or localhost — without https:// or port) in Firebase Console → Authentication → Settings → Authorized domains.';
+      return 'This domain is not authorized for Google Sign-In yet. Add the domain (e.g. h-m-traders.vercel.app or localhost — without https:// or port) in Firebase Console → Authentication → Settings → Authorized domains.';
     case 'auth/popup-blocked':
       return 'Google Sign-In popup was blocked by the browser. Please allow popups for this site and try again.';
     case 'auth/account-exists-with-different-credential':

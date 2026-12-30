@@ -41,9 +41,7 @@ const resolvedLiveUrl =
 
 const resolvedHostingPlatform = resolvedLiveUrl.includes('vercel.app')
   ? 'Vercel (Static SPA + PWA + Serverless AI)'
-  : resolvedLiveUrl.includes('netlify.app')
-    ? 'Netlify (Static SPA + PWA)'
-    : 'Cloud Static SPA + PWA';
+  : 'Cloud Static SPA + PWA';
 
 export const HOSTING_METADATA = {
   liveUrl: resolvedLiveUrl,

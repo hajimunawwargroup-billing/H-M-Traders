@@ -504,7 +504,7 @@ export function LandingPage({
             )}
           </div>
           <p className="shrink-0 text-[11px] text-slate-400 dark:text-slate-500">
-            Production Trade Portal · Hosted on Netlify &amp; Firebase
+            Production Trade Portal · Hosted on Vercel &amp; Firebase
           </p>
         </div>
       </footer>
