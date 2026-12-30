@@ -1,9 +1,20 @@
-import { useMemo } from 'react';
+import { lazy, Suspense, useMemo } from 'react';
 import { ArrowRight, ClockAlert, FilePlus2, Landmark, PackagePlus, Plus } from 'lucide-react';
-import type { AppAccessMode, AppState, Invoice, Product, UserRole } from '../types/models';
+import type {
+  AppAccessMode,
+  AppState,
+  CeoDirective,
+  Invoice,
+  Product,
+  UserRole,
+} from '../types/models';
 import type { ApprovalCollectionKey } from '../store/stateActions';
 import { getRolePermissions } from '../utils/accessControl';
 import { ApprovalsPanel } from './ApprovalsPanel';
+
+const LazyCeoDirectivesPanel = lazy(() =>
+  import('./CeoDirectivesPanel').then((m) => ({ default: m.CeoDirectivesPanel })),
+);
 import {
   computeDashboardMetrics,
   formatCurrency,
@@ -22,6 +33,9 @@ interface DashboardViewProps {
   state: AppState;
   accessMode?: AppAccessMode;
   userRole?: UserRole;
+  ceoDirectives?: CeoDirective[];
+  onResolveCeoDirective?: (directive: CeoDirective, adminReply: string) => Promise<void>;
+  onToast?: (message: string, tone?: 'success' | 'error') => void;
   onApproveRecord?: (collection: ApprovalCollectionKey, id: string) => void;
   onRejectRecord?: (collection: ApprovalCollectionKey, id: string, reason: string) => void;
   onNewInvoice: () => void;
@@ -37,6 +51,9 @@ export function DashboardView({
   state,
   accessMode = 'owner',
   userRole,
+  ceoDirectives = [],
+  onResolveCeoDirective,
+  onToast,
   onApproveRecord,
   onRejectRecord,
   onNewInvoice,
@@ -112,6 +129,18 @@ export function DashboardView({
           )}
         </div>
       </section>
+
+      {/* Admin-only CEO Mentions / Change Requests */}
+      {userRole === 'admin' && ceoDirectives.length > 0 && (
+        <Suspense fallback={null}>
+          <LazyCeoDirectivesPanel
+            directives={ceoDirectives}
+            userRole="admin"
+            onResolveDirective={onResolveCeoDirective}
+            onToast={onToast}
+          />
+        </Suspense>
+      )}
 
       {/* Admin-only Pending Approvals Queue */}
       {perms.canApproveRecords && onApproveRecord && onRejectRecord && (

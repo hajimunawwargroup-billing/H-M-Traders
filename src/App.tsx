@@ -16,6 +16,8 @@ import type {
   AppAccessMode,
   AppState,
   AuditActor,
+  BillPhotoSubmission,
+  CeoDirective,
   Cheque,
   Expense,
   FieldVisit,
@@ -59,6 +61,22 @@ import {
   subscribeFieldVisits,
   subscribeStaffMessages,
 } from './store/fieldOpsSync';
+import {
+  createBillPhotoSubmissionDoc,
+  createCeoDirectiveDoc,
+  resolveCeoDirectiveDoc,
+  subscribeBillPhotoSubmissions,
+  subscribeCeoDirectives,
+  updateBillPhotoSubmissionStatusDoc,
+} from './store/ceoDirectivesSync';
+import {
+  buildBillPhotoStatusNext,
+  buildBillPhotoSubmissionPayload,
+  buildCeoDirectivePayload,
+  buildCeoDirectiveResolveNext,
+  countOpenCeoDirectives,
+  countPendingBillPhotos,
+} from './utils/ceoDirectivesAndPhotos';
 import {
   buildFieldVisitPayload,
   captureOptionalGpsPosition,
@@ -145,6 +163,9 @@ const LazyFieldTrackingView = lazy(() =>
 const LazyStaffChatPanel = lazy(() =>
   import('./components/StaffChatPanel').then((m) => ({ default: m.StaffChatPanel })),
 );
+const LazyBillPhotosQueueView = lazy(() =>
+  import('./components/BillPhotosQueueView').then((m) => ({ default: m.BillPhotosQueueView })),
+);
 import { InventoryView } from './components/InventoryView';
 import { SalesView, type SalesSubView } from './components/SalesView';
 import { PurchasesView } from './components/PurchasesView';
@@ -203,6 +224,9 @@ export function App() {
   const [workspaceUsersLoading, setWorkspaceUsersLoading] = useState(false);
   const [fieldVisits, setFieldVisits] = useState<FieldVisit[]>([]);
   const [staffMessages, setStaffMessages] = useState<StaffMessage[]>([]);
+  const [ceoDirectives, setCeoDirectives] = useState<CeoDirective[]>([]);
+  const [billPhotoSubmissions, setBillPhotoSubmissions] = useState<BillPhotoSubmission[]>([]);
+  const [activeBillPhoto, setActiveBillPhoto] = useState<BillPhotoSubmission | null>(null);
   const loginIntentRef = useRef<'admin' | 'staff' | undefined>(undefined);
   const lastAuthUidRef = useRef<string | null>(null);
   const activeSessionRef = useRef<{ wsId: string; uid: string } | null>(null);
@@ -249,6 +273,16 @@ export function App() {
   const unreadChatCount = useMemo(
     () => countUnreadStaffMessages(staffMessages, userProfile?.role, cloudUser?.uid),
     [staffMessages, userProfile?.role, cloudUser?.uid],
+  );
+
+  const pendingBillPhotoCount = useMemo(
+    () => countPendingBillPhotos(billPhotoSubmissions),
+    [billPhotoSubmissions],
+  );
+
+  const openCeoDirectiveCount = useMemo(
+    () => countOpenCeoDirectives(ceoDirectives),
+    [ceoDirectives],
   );
 
   // Sub-view states
@@ -479,6 +513,9 @@ export function App() {
         setWorkspaceUsers([]);
         setFieldVisits([]);
         setStaffMessages([]);
+        setCeoDirectives([]);
+        setBillPhotoSubmissions([]);
+        setActiveBillPhoto(null);
         setAccessMode('staff');
         setPendingWriteCount(0);
         setLastSyncedAt(null);
@@ -628,11 +665,35 @@ export function App() {
             if (active) appendSyncError(err, 'staffMessages');
           },
         );
+        const unsubDirectives = subscribeCeoDirectives(
+          wsId,
+          profile.role,
+          (list) => {
+            if (active) setCeoDirectives(list);
+          },
+          (err) => {
+            if (active) appendSyncError(err, 'ceoDirectives');
+          },
+        );
+        const unsubBillPhotos = subscribeBillPhotoSubmissions(
+          wsId,
+          profile.role,
+          user.uid,
+          profile.canViewAllRecords === true,
+          (list) => {
+            if (active) setBillPhotoSubmissions(list);
+          },
+          (err) => {
+            if (active) appendSyncError(err, 'billPhotoSubmissions');
+          },
+        );
         const prevUnsubCloud = unsubCloud;
         unsubCloud = () => {
           if (prevUnsubCloud) prevUnsubCloud();
           unsubVisits();
           unsubMessages();
+          unsubDirectives();
+          unsubBillPhotos();
         };
       } catch (err) {
         loginIntentRef.current = undefined;
@@ -1164,6 +1225,26 @@ export function App() {
       setState(next);
       setSelectedInvoiceId(invoice.id);
       setSalesMode('preview');
+
+      // If created from a shared bill photo queue item, link and mark it invoiced (Admin)
+      if (activeBillPhoto && activeWorkspaceId && currentActor) {
+        const linkedSub = activeBillPhoto;
+        setActiveBillPhoto(null);
+        if (userProfile?.role === 'admin') {
+          const updatedSub = buildBillPhotoStatusNext(
+            linkedSub,
+            currentActor,
+            'invoiced',
+            invoice.id,
+          );
+          void updateBillPhotoSubmissionStatusDoc(
+            activeWorkspaceId,
+            linkedSub,
+            updatedSub,
+            true,
+          ).catch(() => undefined);
+        }
+      }
       showToast(
         payment
           ? `Saved Inv No. ${invoice.invoiceNo} · Received ${formatCurrency(payment.amount)} (${payment.mode})`
@@ -1661,6 +1742,8 @@ export function App() {
         lowStockCount={lowStockCount}
         pendingApprovalCount={pendingApprovalCount}
         unreadChatCount={unreadChatCount}
+        pendingBillPhotoCount={pendingBillPhotoCount}
+        openCeoDirectiveCount={openCeoDirectiveCount}
         theme={theme}
         isOnline={isOnline}
         hasPendingOfflineWrites={hasPendingOfflineWrites}
@@ -1698,6 +1781,8 @@ export function App() {
               workspaceUsers={workspaceUsers}
               fieldVisits={fieldVisits}
               staffMessages={staffMessages}
+              billPhotos={billPhotoSubmissions}
+              ceoDirectives={ceoDirectives}
               usersLoading={workspaceUsersLoading}
               onRefreshUsers={() => {
                 if (!activeWorkspaceId) return;
@@ -1707,14 +1792,40 @@ export function App() {
                   .catch(() => showToast('Could not refresh team list.', 'error'))
                   .finally(() => setWorkspaceUsersLoading(false));
               }}
+              onCreateDirective={
+                activeWorkspaceId && currentActor && userProfile.role === 'ceo'
+                  ? async (input) => {
+                      const directive = buildCeoDirectivePayload({
+                        actor: currentActor,
+                        ...input,
+                      });
+                      await createCeoDirectiveDoc(activeWorkspaceId, directive);
+                    }
+                  : undefined
+              }
               onOpenInvoice={handleOpenInvoice}
               onNavigate={handleNavigate}
+              onToast={showToast}
             />
           ) : (
             <DashboardView
               state={scopedState}
               accessMode={effectiveAccessMode}
               userRole={userProfile.role}
+              ceoDirectives={ceoDirectives}
+              onResolveCeoDirective={
+                activeWorkspaceId && currentActor && userProfile.role === 'admin'
+                  ? async (directive, adminReply) => {
+                      const nextDir = buildCeoDirectiveResolveNext(
+                        directive,
+                        currentActor,
+                        adminReply,
+                      );
+                      await resolveCeoDirectiveDoc(activeWorkspaceId, directive, nextDir, true);
+                    }
+                  : undefined
+              }
+              onToast={showToast}
               onApproveRecord={handleApproveRecord}
               onRejectRecord={handleRejectRecord}
               onNewInvoice={handleQuickNewInvoice}
@@ -1795,6 +1906,8 @@ export function App() {
             selectedInvoiceId={selectedInvoiceId}
             initialCustomerId={invoiceInitialCustomerId}
             initialProducts={prefillInvoiceProducts}
+            activeBillPhoto={activeBillPhoto}
+            onClearActiveBillPhoto={() => setActiveBillPhoto(null)}
             accessMode={effectiveAccessMode}
             userRole={userProfile.role}
             company={scopedState.company}
@@ -2000,10 +2113,91 @@ export function App() {
                     }
                   : undefined
               }
+              onUploadBillPhoto={
+                activeWorkspaceId && currentActor && userProfile.role !== 'ceo'
+                  ? async (file, meta) => {
+                      const { compressBillPhotoForFirestore } = await import(
+                        './utils/billPhotoCompress'
+                      );
+                      const compressed = await compressBillPhotoForFirestore(file);
+                      const sub = buildBillPhotoSubmissionPayload({
+                        actor: currentActor,
+                        imageDataUrl: compressed.imageDataUrl,
+                        note: meta.note,
+                      });
+                      await createBillPhotoSubmissionDoc(activeWorkspaceId, sub);
+                      showToast('Bill photo shared to Office queue');
+                      return sub;
+                    }
+                  : undefined
+              }
               onMarkThreadRead={
                 activeWorkspaceId && userProfile.role !== 'ceo'
                   ? async (ids, reader) => {
                       await markStaffMessagesRead(activeWorkspaceId, ids, reader);
+                    }
+                  : undefined
+              }
+              onToast={showToast}
+            />
+          </Suspense>
+        )}
+
+        {activeView === 'billPhotos' && (
+          <Suspense
+            fallback={
+              <div className="p-8 text-center text-sm text-slate-500">
+                Loading Shared Bill Photos…
+              </div>
+            }
+          >
+            <LazyBillPhotosQueueView
+              submissions={billPhotoSubmissions}
+              currentActor={currentActor}
+              userRole={userProfile.role}
+              readOnly={userProfile.role === 'ceo'}
+              onUploadPhoto={
+                activeWorkspaceId && currentActor && userProfile.role !== 'ceo'
+                  ? async (file, meta) => {
+                      const { compressBillPhotoForFirestore } = await import(
+                        './utils/billPhotoCompress'
+                      );
+                      const compressed = await compressBillPhotoForFirestore(file);
+                      const sub = buildBillPhotoSubmissionPayload({
+                        actor: currentActor,
+                        imageDataUrl: compressed.imageDataUrl,
+                        customerHint: meta.customerHint,
+                        cityHint: meta.cityHint,
+                        note: meta.note,
+                      });
+                      await createBillPhotoSubmissionDoc(activeWorkspaceId, sub);
+                      showToast('Bill photo submitted to Office queue');
+                    }
+                  : undefined
+              }
+              onCreateInvoiceFromPhoto={
+                perms.canCreateInvoice
+                  ? (sub) => {
+                      setActiveBillPhoto(sub);
+                      setInvoiceInitialCustomerId(null);
+                      setPrefillInvoiceProducts([]);
+                      setActiveView('sales');
+                      applyRoute('/sales');
+                      setSalesMode('new');
+                      setSelectedInvoiceId(null);
+                    }
+                  : undefined
+              }
+              onUpdateStatus={
+                activeWorkspaceId && currentActor && userProfile.role === 'admin'
+                  ? async (sub, status) => {
+                      const nextSub = buildBillPhotoStatusNext(sub, currentActor, status);
+                      await updateBillPhotoSubmissionStatusDoc(
+                        activeWorkspaceId,
+                        sub,
+                        nextSub,
+                        true,
+                      );
                     }
                   : undefined
               }

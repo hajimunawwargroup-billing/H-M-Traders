@@ -5,6 +5,7 @@ import {
   Eye,
   Loader2,
   MapPin,
+  MessageSquarePlus,
   Navigation,
   Users,
 } from 'lucide-react';
@@ -30,6 +31,7 @@ export interface FieldTrackingViewProps {
   userRole: UserRole;
   readOnly?: boolean;
   onCreateVisit?: (visit: FieldVisit) => Promise<void>;
+  onMentionVisit?: (visit: FieldVisit) => void;
   onToast?: (message: string, tone?: 'success' | 'error') => void;
 }
 
@@ -52,6 +54,7 @@ export function FieldTrackingView({
   userRole,
   readOnly = false,
   onCreateVisit,
+  onMentionVisit,
   onToast,
 }: FieldTrackingViewProps) {
   const isReadOnly = readOnly || userRole === 'ceo';
@@ -458,22 +461,34 @@ export function FieldTrackingView({
                       {v.linkedInvoiceId && <span>· Linked Bill</span>}
                     </div>
                   </div>
-                  {mapsUrl ? (
-                    <a
-                      href={mapsUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-300"
-                    >
-                      <MapPin className="h-3 w-3" aria-hidden="true" />
-                      Google Maps
-                      <ExternalLink className="h-2.5 w-2.5" aria-hidden="true" />
-                    </a>
-                  ) : (
-                    <span className="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-500 dark:bg-slate-800 dark:text-slate-400">
-                      Manual City
-                    </span>
-                  )}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {mapsUrl ? (
+                      <a
+                        href={mapsUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-300"
+                      >
+                        <MapPin className="h-3 w-3" aria-hidden="true" />
+                        Google Maps
+                        <ExternalLink className="h-2.5 w-2.5" aria-hidden="true" />
+                      </a>
+                    ) : (
+                      <span className="rounded bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                        Manual City
+                      </span>
+                    )}
+                    {userRole === 'ceo' && onMentionVisit && (
+                      <button
+                        type="button"
+                        onClick={() => onMentionVisit(v)}
+                        className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300"
+                      >
+                        <MessageSquarePlus className="h-3 w-3" aria-hidden="true" />
+                        Mention
+                      </button>
+                    )}
+                  </div>
                 </li>
               );
             })}

@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import type {
   AppAccessMode,
+  BillPhotoSubmission,
   CompanyProfile,
   Invoice,
   Party,
@@ -48,6 +49,8 @@ interface SalesViewProps {
   selectedInvoiceId: string | null;
   initialCustomerId?: string | null;
   initialProducts?: Product[];
+  activeBillPhoto?: BillPhotoSubmission | null;
+  onClearActiveBillPhoto?: () => void;
   accessMode?: AppAccessMode;
   userRole?: import('../types/models').UserRole;
   company: CompanyProfile;
@@ -78,6 +81,8 @@ export function SalesView({
   selectedInvoiceId,
   initialCustomerId,
   initialProducts,
+  activeBillPhoto = null,
+  onClearActiveBillPhoto,
   accessMode = 'owner',
   userRole,
   company,
@@ -193,35 +198,122 @@ export function SalesView({
 
   const selectedInvoice = invoices.find((inv) => inv.id === selectedInvoiceId) ?? null;
 
+  const handleScanActiveBillPhoto = async () => {
+    if (!activeBillPhoto?.imageDataUrl) return;
+    setManualScanBusy(true);
+    try {
+      const res = await fetch('/api/scan-bill', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          imageBase64: activeBillPhoto.imageDataUrl,
+          mimeType: 'image/jpeg',
+        }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(
+          typeof payload?.error === 'string'
+            ? payload.error
+            : 'Could not scan shared bill photo.',
+        );
+      }
+      const parsed = parseManualBillScanResult(payload);
+      const draft = matchScannedBillToDraft(parsed, products, customers);
+      setScanDraft(draft);
+      setScanDraftNonce((n) => n + 1);
+      onToast?.(
+        `Scanned ${draft.totalScannedItems} item(s) (${draft.matchedCount} matched). Review & save.`,
+      );
+    } catch (err) {
+      onToast?.(
+        err instanceof Error ? err.message : 'Shared bill photo scan failed.',
+        'error',
+      );
+    } finally {
+      setManualScanBusy(false);
+    }
+  };
+
   if (mode === 'new') {
     const nextNo = getNextNumber('', invoices.map((i) => i.invoiceNo), 11);
     const prefillKey = scanDraft
       ? `scan-${scanDraftNonce}`
-      : initialProducts && initialProducts.length > 0
-        ? `sel-${initialProducts.map((p) => p.id).join('-')}`
-        : (initialCustomerId ?? 'new-default');
+      : activeBillPhoto
+        ? `photo-${activeBillPhoto.id}`
+        : initialProducts && initialProducts.length > 0
+          ? `sel-${initialProducts.map((p) => p.id).join('-')}`
+          : (initialCustomerId ?? 'new-default');
     return (
-      <InvoiceBuilder
-        key={prefillKey}
-        company={company}
-        customers={customers}
-        products={products}
-        invoices={invoices}
-        nextInvoiceNo={nextNo}
-        accessMode={accessMode}
-        initialCustomerId={initialCustomerId}
-        initialProducts={initialProducts}
-        initialScanDraft={scanDraft}
-        onScanBillPhoto={onScanBillPhoto}
-        onCancel={() => {
-          setScanDraft(null);
-          onChangeMode('list', null);
-        }}
-        onSave={(input) => {
-          setScanDraft(null);
-          onCreateInvoice(input);
-        }}
-      />
+      <div className="space-y-4">
+        {activeBillPhoto && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50/70 p-3 text-xs dark:border-amber-800/70 dark:bg-amber-950/35">
+            <div className="flex items-center gap-3">
+              <img
+                src={activeBillPhoto.imageDataUrl}
+                alt={activeBillPhoto.customerHint || 'Shared bill photo'}
+                className="h-14 w-14 rounded-md border border-amber-300 object-cover dark:border-amber-700"
+              />
+              <div>
+                <div className="font-bold text-amber-900 dark:text-amber-200">
+                  Shared Bill Photo · {activeBillPhoto.createdByName}
+                </div>
+                <div className="text-[11px] text-amber-800/90 dark:text-amber-300/90">
+                  {[activeBillPhoto.customerHint, activeBillPhoto.cityHint, activeBillPhoto.note]
+                    .filter(Boolean)
+                    .join(' · ') || 'Review photo & create invoice below'}
+                </div>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={manualScanBusy}
+                onClick={() => void handleScanActiveBillPhoto()}
+                className="inline-flex items-center gap-1.5 rounded-md bg-purple-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-purple-800 disabled:opacity-60"
+              >
+                {manualScanBusy ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                {manualScanBusy ? 'Scanning…' : 'Auto-Fill via AI Scan'}
+              </button>
+              {onClearActiveBillPhoto && (
+                <button
+                  type="button"
+                  onClick={onClearActiveBillPhoto}
+                  className="rounded-md border border-amber-400 bg-white px-2.5 py-1.5 text-xs font-medium text-amber-900 hover:bg-amber-100 dark:border-amber-700 dark:bg-slate-900 dark:text-amber-200"
+                >
+                  Dismiss
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+        <InvoiceBuilder
+          key={prefillKey}
+          company={company}
+          customers={customers}
+          products={products}
+          invoices={invoices}
+          nextInvoiceNo={nextNo}
+          accessMode={accessMode}
+          initialCustomerId={initialCustomerId}
+          initialProducts={initialProducts}
+          initialScanDraft={scanDraft}
+          onScanBillPhoto={onScanBillPhoto}
+          onCancel={() => {
+            setScanDraft(null);
+            onClearActiveBillPhoto?.();
+            onChangeMode('list', null);
+          }}
+          onSave={(input) => {
+            setScanDraft(null);
+            onCreateInvoice(input);
+          }}
+        />
+      </div>
     );
   }
 

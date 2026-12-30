@@ -6,6 +6,21 @@ const APPROVAL_META_KEYS = [
   'rejectionReason',
 ] as const;
 
+const CEO_DIRECTIVE_UPDATE_KEYS = [
+  'status',
+  'adminReply',
+  'resolvedBy',
+  'resolvedByName',
+  'resolvedAt',
+] as const;
+
+const BILL_PHOTO_UPDATE_KEYS = [
+  'status',
+  'linkedInvoiceId',
+  'processedBy',
+  'processedAt',
+] as const;
+
 const APPROVAL_META_KEY_SET = new Set<string>(APPROVAL_META_KEYS);
 
 /**
@@ -31,6 +46,30 @@ export function computeMinimalFirestoreUpdateFields(
   if (!isAdmin && sub === 'invoices') {
     // Staff cannot edit saved invoices
     return null;
+  }
+
+  if (sub === 'ceoDirectives') {
+    if (!isAdmin) return null;
+    const payload: Record<string, unknown> = {};
+    for (const key of CEO_DIRECTIVE_UPDATE_KEYS) {
+      if (key in nextFields && nextFields[key] !== undefined) {
+        payload[key] = nextFields[key];
+      } else if (key === 'adminReply') {
+        payload[key] = '';
+      }
+    }
+    return payload;
+  }
+
+  if (sub === 'billPhotoSubmissions') {
+    if (!isAdmin) return null;
+    const payload: Record<string, unknown> = {};
+    for (const key of BILL_PHOTO_UPDATE_KEYS) {
+      if (key in nextFields && nextFields[key] !== undefined) {
+        payload[key] = nextFields[key];
+      }
+    }
+    return payload;
   }
 
   if (isAdmin && prevFields) {

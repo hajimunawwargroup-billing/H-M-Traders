@@ -3,13 +3,17 @@ import {
   Activity,
   Briefcase,
   Building2,
+  Camera,
   Clock,
   Eye,
   FileText,
   IndianRupee,
+  Loader2,
   MapPin,
   MessageSquare,
+  MessageSquarePlus,
   RefreshCw,
+  Send,
   Store,
   TrendingUp,
   UserCheck,
@@ -19,6 +23,9 @@ import {
 } from 'lucide-react';
 import type {
   AppState,
+  BillPhotoSubmission,
+  CeoDirective,
+  CeoDirectiveTargetType,
   FieldVisit,
   Invoice,
   Party,
@@ -29,6 +36,7 @@ import type {
   ViewId,
 } from '../types/models';
 import { countPendingApprovals } from '../utils/accessControl';
+import { countOpenCeoDirectives } from '../utils/ceoDirectivesAndPhotos';
 import { formatCurrency, formatInvoiceDate, getTodayIso } from '../utils/calculations';
 import { buildProfitFinancialReport } from '../utils/reports';
 import { ApprovalBadge, RolePill } from './ApprovalBadge';
@@ -39,16 +47,32 @@ const LazyFieldTrackingView = lazy(() =>
 const LazyStaffChatPanel = lazy(() =>
   import('./StaffChatPanel').then((m) => ({ default: m.StaffChatPanel })),
 );
+const LazyBillPhotosQueueView = lazy(() =>
+  import('./BillPhotosQueueView').then((m) => ({ default: m.BillPhotosQueueView })),
+);
+const LazyCeoDirectivesPanel = lazy(() =>
+  import('./CeoDirectivesPanel').then((m) => ({ default: m.CeoDirectivesPanel })),
+);
 
 interface CeoDashboardViewProps {
   state: AppState;
   workspaceUsers: UserProfile[];
   fieldVisits?: FieldVisit[];
   staffMessages?: StaffMessage[];
+  billPhotos?: BillPhotoSubmission[];
+  ceoDirectives?: CeoDirective[];
   usersLoading?: boolean;
   onRefreshUsers?: () => void;
+  onCreateDirective?: (input: {
+    targetType: CeoDirectiveTargetType;
+    targetId?: string;
+    targetLabel: string;
+    assignedStaffUid?: string;
+    message: string;
+  }) => Promise<void>;
   onOpenInvoice: (invoice: Invoice) => void;
   onNavigate?: (view: ViewId) => void;
+  onToast?: (message: string, tone?: 'success' | 'error') => void;
 }
 
 interface PendingItemSummary {
@@ -102,15 +126,63 @@ export function CeoDashboardView({
   workspaceUsers,
   fieldVisits = [],
   staffMessages = [],
+  billPhotos = [],
+  ceoDirectives = [],
   usersLoading = false,
   onRefreshUsers,
+  onCreateDirective,
   onOpenInvoice,
   onNavigate,
+  onToast,
 }: CeoDashboardViewProps) {
   const todayIso = getTodayIso();
-  const [ceoTab, setCeoTab] = useState<'overview' | 'tracking' | 'chat'>('overview');
+  const [ceoTab, setCeoTab] = useState<'overview' | 'tracking' | 'photos' | 'chat' | 'mentions'>('overview');
   const [selectedUid, setSelectedUid] = useState<string | null>(null);
   const [drilldownTab, setDrilldownTab] = useState<DrilldownTab>('invoices');
+  const [directiveDraft, setDirectiveDraft] = useState<{
+    targetType: CeoDirectiveTargetType;
+    targetId?: string;
+    targetLabel: string;
+    assignedStaffUid?: string;
+  } | null>(null);
+  const [directiveMessage, setDirectiveMessage] = useState('');
+  const [directiveBusy, setDirectiveBusy] = useState(false);
+
+  const openDirectivesCount = useMemo(
+    () => countOpenCeoDirectives(ceoDirectives),
+    [ceoDirectives],
+  );
+
+  const openMentionModal = (target: {
+    targetType: CeoDirectiveTargetType;
+    targetId?: string;
+    targetLabel: string;
+    assignedStaffUid?: string;
+  }) => {
+    setDirectiveDraft(target);
+    setDirectiveMessage('');
+  };
+
+  const handleSubmitDirective = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!directiveDraft || !onCreateDirective) return;
+    const msg = directiveMessage.trim();
+    if (!msg) return;
+    setDirectiveBusy(true);
+    try {
+      await onCreateDirective({ ...directiveDraft, message: msg });
+      setDirectiveDraft(null);
+      setDirectiveMessage('');
+      onToast?.('Sent mention / change request to Admin.');
+    } catch (err) {
+      onToast?.(
+        err instanceof Error ? err.message : 'Could not send CEO directive.',
+        'error',
+      );
+    } finally {
+      setDirectiveBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (!selectedUid) return;
@@ -502,32 +574,53 @@ export function CeoDashboardView({
       </div>
 
       {/* CEO Watch Section Switcher */}
-      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3 dark:border-slate-800">
-        {(
-          [
-            { id: 'overview', label: 'Team & KPIs', icon: Users },
-            { id: 'tracking', label: `Field Tracking (${fieldVisits.length})`, icon: MapPin },
-            { id: 'chat', label: `Staff Chat Watch (${staffMessages.length})`, icon: MessageSquare },
-          ] as const
-        ).map((tab) => {
-          const Icon = tab.icon;
-          const active = ceoTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setCeoTab(tab.id)}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
-                active
-                  ? 'bg-indigo-600 text-white'
-                  : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
-              }`}
-            >
-              <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-              {tab.label}
-            </button>
-          );
-        })}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3 dark:border-slate-800">
+        <div className="flex flex-wrap items-center gap-2">
+          {(
+            [
+              { id: 'overview', label: 'Team & KPIs', icon: Users },
+              { id: 'tracking', label: `Field Tracking (${fieldVisits.length})`, icon: MapPin },
+              { id: 'photos', label: `Shared Bill Photos (${billPhotos.length})`, icon: Camera },
+              { id: 'chat', label: `Staff Chat Watch (${staffMessages.length})`, icon: MessageSquare },
+              { id: 'mentions', label: `CEO Mentions (${openDirectivesCount} Open)`, icon: MessageSquarePlus },
+            ] as const
+          ).map((tab) => {
+            const Icon = tab.icon;
+            const active = ceoTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setCeoTab(tab.id)}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
+                  active
+                    ? 'bg-indigo-600 text-white'
+                    : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {onCreateDirective && (
+          <button
+            type="button"
+            onClick={() =>
+              openMentionModal({
+                targetType: 'general',
+                targetLabel: 'Executive Watch — General',
+              })
+            }
+            data-testid="ceo-quick-mention-btn"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 dark:border-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-200"
+          >
+            <MessageSquarePlus className="h-3.5 w-3.5" aria-hidden="true" />
+            Mention / Request Change
+          </button>
+        )}
       </div>
 
       {ceoTab === 'tracking' && (
@@ -538,6 +631,48 @@ export function CeoDashboardView({
             workspaceUsers={workspaceUsers}
             userRole="ceo"
             readOnly
+            onMentionVisit={
+              onCreateDirective
+                ? (visit) =>
+                    openMentionModal({
+                      targetType: 'visit',
+                      targetId: visit.id,
+                      targetLabel: `Visit: ${visit.staffName} — ${visit.city}${visit.partyName ? ` (${visit.partyName})` : ''}`,
+                      assignedStaffUid: visit.uid,
+                    })
+                : undefined
+            }
+          />
+        </Suspense>
+      )}
+
+      {ceoTab === 'photos' && (
+        <Suspense fallback={<div className="p-6 text-center text-xs text-slate-500">Loading Shared Bill Photos…</div>}>
+          <LazyBillPhotosQueueView
+            submissions={billPhotos}
+            userRole="ceo"
+            readOnly
+            onMentionPhoto={
+              onCreateDirective
+                ? (photo) =>
+                    openMentionModal({
+                      targetType: 'billPhoto',
+                      targetId: photo.id,
+                      targetLabel: `Bill Photo: ${photo.customerHint || photo.createdByName}${photo.cityHint ? ` (${photo.cityHint})` : ''}`,
+                      assignedStaffUid: photo.createdBy,
+                    })
+                : undefined
+            }
+          />
+        </Suspense>
+      )}
+
+      {ceoTab === 'mentions' && (
+        <Suspense fallback={<div className="p-6 text-center text-xs text-slate-500">Loading CEO Mentions…</div>}>
+          <LazyCeoDirectivesPanel
+            directives={ceoDirectives}
+            userRole="ceo"
+            onToast={onToast}
           />
         </Suspense>
       )}
@@ -696,6 +831,23 @@ export function CeoDashboardView({
                     <Eye className="h-3 w-3" aria-hidden="true" />
                     Read-Only
                   </span>
+                  {onCreateDirective && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openMentionModal({
+                          targetType: 'employee',
+                          targetId: selectedEmployee.uid,
+                          targetLabel: `Employee: ${selectedEmployee.name}`,
+                          assignedStaffUid: selectedEmployee.uid,
+                        })
+                      }
+                      className="inline-flex items-center gap-1 rounded-full border border-indigo-300 bg-indigo-600 px-2.5 py-0.5 text-[10px] font-semibold text-white hover:bg-indigo-700"
+                    >
+                      <MessageSquarePlus className="h-3 w-3" aria-hidden="true" />
+                      Mention / Request Change
+                    </button>
+                  )}
                 </div>
                 <p className="mt-1 font-mono text-xs text-slate-500 dark:text-slate-400">
                   {selectedEmployee.email || selectedEmployee.uid} · Last activity:{' '}
@@ -812,8 +964,27 @@ export function CeoDashboardView({
                             {formatInvoiceDate(inv.date)} · {inv.items.length} items
                           </div>
                         </div>
-                        <div className="font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                          {formatCurrency(inv.total)}
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                            {formatCurrency(inv.total)}
+                          </span>
+                          {onCreateDirective && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openMentionModal({
+                                  targetType: 'invoice',
+                                  targetId: inv.id,
+                                  targetLabel: `Invoice #${inv.invoiceNo} — ${inv.customerName}`,
+                                  assignedStaffUid: selectedEmployee.uid,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 rounded border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-700 hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300"
+                            >
+                              <MessageSquarePlus className="h-3 w-3" aria-hidden="true" />
+                              Mention
+                            </button>
+                          )}
                         </div>
                       </li>
                     ))}
@@ -930,6 +1101,71 @@ export function CeoDashboardView({
               )}
             </div>
           </div>
+        </div>
+      )}
+      {/* CEO Mention / Request Change Modal */}
+      {directiveDraft && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="CEO Mention or Change Request"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+          onClick={() => !directiveBusy && setDirectiveDraft(null)}
+        >
+          <form
+            onSubmit={(e) => void handleSubmitDirective(e)}
+            className="w-full max-w-md space-y-3 rounded-xl border border-indigo-200 bg-white p-5 shadow-2xl dark:border-indigo-800 dark:bg-slate-900"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  Mention / Request Change
+                </h3>
+                <p className="mt-0.5 text-xs text-indigo-700 dark:text-indigo-300">
+                  {directiveDraft.targetLabel}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDirectiveDraft(null)}
+                aria-label="Close mention dialog"
+                className="rounded p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <textarea
+              required
+              rows={4}
+              maxLength={800}
+              value={directiveMessage}
+              onChange={(e) => setDirectiveMessage(e.target.value)}
+              placeholder="Write what needs to be checked or changed by Admin..."
+              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-indigo-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+            />
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDirectiveDraft(null)}
+                className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={directiveBusy || !directiveMessage.trim()}
+                className="inline-flex items-center gap-1.5 rounded-md bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
+              >
+                {directiveBusy ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                Send Request to Admin
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

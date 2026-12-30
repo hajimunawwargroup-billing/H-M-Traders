@@ -89,3 +89,83 @@ export async function compressBillPhotoFile(
     height: targetHeight,
   };
 }
+
+// Strict cap < 300 KB base64 so bill photos fit safely in Firestore Spark plan without Firebase Storage
+export const FIRESTORE_BILL_PHOTO_MAX_CHARS = 300_000;
+
+export function validateFirestoreBillPhotoDataUrl(dataUrl: string): boolean {
+  if (typeof dataUrl !== 'string') return false;
+  const trimmed = dataUrl.trim();
+  if (!trimmed.startsWith('data:image/jpeg;base64,')) return false;
+  return trimmed.length >= 32 && trimmed.length < FIRESTORE_BILL_PHOTO_MAX_CHARS;
+}
+
+export interface CompressedFirestoreBillPhoto {
+  imageDataUrl: string;
+  originalBytes: number;
+  dataUrlChars: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Compresses a manual bill photo client-side (max width ~1000px, JPEG ~0.65)
+ * and guarantees the resulting data URL stays strictly under `300_000` chars
+ * for Firestore Spark free-tier storage.
+ */
+export async function compressBillPhotoForFirestore(
+  file: File,
+): Promise<CompressedFirestoreBillPhoto> {
+  const dataUrl = await readFileAsDataUrl(file);
+  const img = await loadImage(dataUrl);
+
+  const srcWidth = img.naturalWidth || img.width || 1000;
+  const srcHeight = img.naturalHeight || img.height || 1000;
+
+  let maxW = 1000;
+  let quality = 0.65;
+  let bestDataUrl = '';
+  let targetWidth = srcWidth;
+  let targetHeight = srcHeight;
+
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Browser canvas is unavailable for image compression.');
+  }
+
+  for (let pass = 0; pass < 7; pass++) {
+    const scale = srcWidth > maxW ? maxW / srcWidth : 1;
+    targetWidth = Math.max(1, Math.round(srcWidth * scale));
+    targetHeight = Math.max(1, Math.round(srcHeight * scale));
+    canvas.width = targetWidth;
+    canvas.height = targetHeight;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, targetWidth, targetHeight);
+    ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
+
+    bestDataUrl = canvas.toDataURL('image/jpeg', quality);
+    if (bestDataUrl.length < FIRESTORE_BILL_PHOTO_MAX_CHARS) {
+      return {
+        imageDataUrl: bestDataUrl,
+        originalBytes: file.size,
+        dataUrlChars: bestDataUrl.length,
+        width: targetWidth,
+        height: targetHeight,
+      };
+    }
+
+    if (quality > 0.42) {
+      quality = Math.round((quality - 0.08) * 100) / 100;
+    } else if (maxW > 720) {
+      maxW = Math.max(720, maxW - 140);
+      quality = 0.55;
+    } else {
+      break;
+    }
+  }
+
+  throw new Error(
+    'Bill photo is still above 300 KB after compression. Please retake a clearer, closer photo.',
+  );
+}

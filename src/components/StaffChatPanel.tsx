@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Eye, FileText, Loader2, MessageSquare, Send } from 'lucide-react';
+import { Camera, Eye, FileText, Loader2, MessageSquare, Send } from 'lucide-react';
 import type {
   AuditActor,
+  BillPhotoSubmission,
   Invoice,
   StaffMessage,
   UserProfile,
@@ -22,6 +23,7 @@ export interface StaffChatPanelProps {
   readOnly?: boolean;
   initialThreadStaffUid?: string | null;
   onSendMessage?: (message: StaffMessage) => Promise<void>;
+  onUploadBillPhoto?: (file: File, meta: { note?: string }) => Promise<BillPhotoSubmission | null>;
   onMarkThreadRead?: (messageIds: string[], reader: 'admin' | 'staff') => Promise<void>;
   onToast?: (message: string, tone?: 'success' | 'error') => void;
 }
@@ -48,6 +50,7 @@ export function StaffChatPanel({
   readOnly = false,
   initialThreadStaffUid = null,
   onSendMessage,
+  onUploadBillPhoto,
   onMarkThreadRead,
   onToast,
 }: StaffChatPanelProps) {
@@ -61,7 +64,36 @@ export function StaffChatPanel({
   const [draftText, setDraftText] = useState('');
   const [linkedInvoiceId, setLinkedInvoiceId] = useState('');
   const [sending, setSending] = useState(false);
+  const [photoBusy, setPhotoBusy] = useState(false);
   const listEndRef = useRef<HTMLDivElement>(null);
+  const photoInputRef = useRef<HTMLInputElement>(null);
+
+  const handleChatPhotoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !onUploadBillPhoto || !currentActor || !activeThreadUid || isReadOnly) return;
+    setPhotoBusy(true);
+    try {
+      const sub = await onUploadBillPhoto(file, { note: draftText.trim() });
+      if (sub && onSendMessage) {
+        const msg = buildStaffMessagePayload({
+          threadStaffUid: activeThreadUid,
+          threadStaffName: activeThread?.staffName || currentActor.name,
+          sender: currentActor,
+          text: `Uploaded a manual bill photo to Shared Bill Photos queue${draftText.trim() ? `: ${draftText.trim()}` : '.'}`,
+        });
+        await onSendMessage(msg);
+        setDraftText('');
+      }
+    } catch (err) {
+      onToast?.(
+        err instanceof Error ? err.message : 'Could not attach bill photo.',
+        'error',
+      );
+    } finally {
+      setPhotoBusy(false);
+    }
+  };
 
   const threads = useMemo(
     () => buildStaffChatThreads(messages, workspaceUsers),
@@ -346,6 +378,32 @@ export function StaffChatPanel({
               </div>
             )}
             <div className="flex items-center gap-2">
+              {onUploadBillPhoto && (
+                <>
+                  <input
+                    ref={photoInputRef}
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    onChange={(e) => void handleChatPhotoChange(e)}
+                    className="hidden"
+                    aria-label="Attach bill photo to Office queue"
+                  />
+                  <button
+                    type="button"
+                    disabled={photoBusy}
+                    onClick={() => photoInputRef.current?.click()}
+                    title="Share bill photo to Office queue"
+                    className="inline-flex items-center justify-center rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800"
+                  >
+                    {photoBusy ? (
+                      <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Camera className="h-4 w-4" aria-hidden="true" />
+                    )}
+                  </button>
+                </>
+              )}
               <input
                 type="text"
                 value={draftText}

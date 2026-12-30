@@ -6,7 +6,8 @@ export type ViewId =
   | 'accounts'
   | 'reports'
   | 'tracking'
-  | 'chat';
+  | 'chat'
+  | 'billPhotos';
 
 export type ProductCategory = string;
 
@@ -113,6 +114,45 @@ export interface StaffMessage {
   createdAt: string;
   readByAdmin: boolean;
   readByStaff: boolean;
+}
+
+export type CeoDirectiveTargetType = 'invoice' | 'employee' | 'visit' | 'billPhoto' | 'general';
+
+export type CeoDirectiveStatus = 'open' | 'resolved';
+
+export interface CeoDirective {
+  id: string;
+  targetType: CeoDirectiveTargetType;
+  targetId?: string;
+  targetLabel: string;
+  assignedStaffUid?: string;
+  message: string;
+  status: CeoDirectiveStatus;
+  createdBy: string;
+  createdByName: string;
+  createdAt: string;
+  resolvedBy?: string;
+  resolvedByName?: string;
+  resolvedAt?: string;
+  adminReply?: string;
+}
+
+export type BillPhotoStatus = 'pending' | 'invoiced' | 'rejected';
+
+export interface BillPhotoSubmission {
+  id: string;
+  imageDataUrl: string;
+  customerHint?: string;
+  cityHint?: string;
+  note?: string;
+  status: BillPhotoStatus;
+  linkedInvoiceId?: string;
+  createdBy: string;
+  createdByName: string;
+  createdByRole: UserRole;
+  createdAt: string;
+  processedBy?: string;
+  processedAt?: string;
 }
 
 export type SalesReturnCondition = 'resellable' | 'damaged';

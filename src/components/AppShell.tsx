@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   BookOpen,
+  Camera,
   ChevronDown,
   ClipboardCheck,
   Cloud,
@@ -13,6 +14,7 @@ import {
   MapPin,
   Menu,
   MessageSquare,
+  MessageSquarePlus,
   Moon,
   Package,
   Settings,
@@ -50,6 +52,8 @@ export interface AppShellProps {
   lowStockCount: number;
   pendingApprovalCount?: number;
   unreadChatCount?: number;
+  pendingBillPhotoCount?: number;
+  openCeoDirectiveCount?: number;
   theme: ThemeMode;
   isOnline: boolean;
   hasPendingOfflineWrites?: boolean;
@@ -89,6 +93,7 @@ const NAV_ITEMS: { id: ViewId; label: string; shortcut: string; icon: typeof Lay
   { id: 'reports', label: 'Cash Book & Reports', shortcut: 'R', icon: BookOpen },
   { id: 'tracking', label: 'Field Tracking', shortcut: 'T', icon: MapPin },
   { id: 'chat', label: 'Team Chat', shortcut: 'C', icon: MessageSquare },
+  { id: 'billPhotos', label: 'Bill Photos', shortcut: 'F', icon: Camera },
 ];
 
 export function AppShell({
@@ -97,6 +102,8 @@ export function AppShell({
   lowStockCount,
   pendingApprovalCount = 0,
   unreadChatCount = 0,
+  pendingBillPhotoCount = 0,
+  openCeoDirectiveCount = 0,
   theme,
   isOnline,
   hasPendingOfflineWrites = false,
@@ -261,6 +268,10 @@ export function AppShell({
               ) : item.id === 'chat' && unreadChatCount > 0 ? (
                 <span className="rounded-full bg-blue-600 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
                   {unreadChatCount}
+                </span>
+              ) : item.id === 'billPhotos' && pendingBillPhotoCount > 0 ? (
+                <span className="rounded-full bg-amber-500 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
+                  {pendingBillPhotoCount}
                 </span>
               ) : (
                 <span
@@ -558,6 +569,29 @@ export function AppShell({
                 onResetOfflineCache={onResetOfflineCache}
               />
             </div>
+
+            {/* Admin CEO Mentions / Directives Quick Badge */}
+            {userRole === 'admin' && openCeoDirectiveCount > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  onNavigate('dashboard');
+                  window.setTimeout(() => {
+                    document.getElementById('ceo-directives-panel')?.scrollIntoView({
+                      behavior: 'smooth',
+                      block: 'start',
+                    });
+                  }, 120);
+                }}
+                data-testid="header-ceo-directives-badge"
+                title={`${openCeoDirectiveCount} open CEO ${openCeoDirectiveCount === 1 ? 'request' : 'requests'}`}
+                className="inline-flex items-center gap-1 rounded-full border border-indigo-300 bg-indigo-50 px-2 py-1 text-[11px] font-bold text-indigo-900 hover:bg-indigo-100 whitespace-nowrap dark:border-indigo-700/80 dark:bg-indigo-950/60 dark:text-indigo-300"
+              >
+                <MessageSquarePlus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span className="font-mono tabular-nums">{openCeoDirectiveCount}</span>
+                <span className="hidden md:inline">CEO</span>
+              </button>
+            )}
 
             {/* Admin Pending Approvals Quick Badge */}
             {userRole === 'admin' && pendingApprovalCount > 0 && (

@@ -594,6 +594,61 @@ service cloud.firestore {
         && data.readByStaff is bool;
     }
 
+    function isValidCeoDirective(data, workspaceId) {
+      return data.keys().hasAll([
+          'ownerId', 'targetType', 'targetLabel', 'message', 'status',
+          'createdBy', 'createdByName', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'targetType', 'targetId', 'targetLabel', 'assignedStaffUid',
+          'message', 'status', 'createdBy', 'createdByName', 'createdAt',
+          'resolvedBy', 'resolvedByName', 'resolvedAt', 'adminReply'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == workspaceId
+        && data.targetType in ['invoice', 'employee', 'visit', 'billPhoto', 'general']
+        && (!('targetId' in data) || isStr(data.targetId, 128))
+        && isNonEmptyStr(data.targetLabel, 160)
+        && (!('assignedStaffUid' in data) || isStr(data.assignedStaffUid, 128))
+        && isNonEmptyStr(data.message, 800)
+        && data.status in ['open', 'resolved']
+        && isValidId(data.createdBy)
+        && isNonEmptyStr(data.createdByName, 120)
+        && data.createdAt is timestamp
+        && (!('resolvedBy' in data) || isStr(data.resolvedBy, 128))
+        && (!('resolvedByName' in data) || isStr(data.resolvedByName, 120))
+        && (!('resolvedAt' in data) || isStr(data.resolvedAt, 40))
+        && (!('adminReply' in data) || isStr(data.adminReply, 500));
+    }
+
+    function isValidBillPhotoSubmission(data, workspaceId) {
+      return data.keys().hasAll([
+          'ownerId', 'imageDataUrl', 'status', 'createdBy',
+          'createdByName', 'createdByRole', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'imageDataUrl', 'customerHint', 'cityHint', 'note',
+          'status', 'linkedInvoiceId', 'createdBy', 'createdByName',
+          'createdByRole', 'createdAt', 'processedBy', 'processedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == workspaceId
+        && data.imageDataUrl is string
+        && data.imageDataUrl.size() >= 32
+        && data.imageDataUrl.size() <= 300000
+        && (!('customerHint' in data) || isStr(data.customerHint, 160))
+        && (!('cityHint' in data) || isStr(data.cityHint, 100))
+        && (!('note' in data) || isStr(data.note, 300))
+        && data.status in ['pending', 'invoiced', 'rejected']
+        && (!('linkedInvoiceId' in data) || isStr(data.linkedInvoiceId, 128))
+        && isValidId(data.createdBy)
+        && isNonEmptyStr(data.createdByName, 120)
+        && data.createdByRole in ['admin', 'market', 'office', 'shop', 'staff']
+        && data.createdAt is timestamp
+        && (!('processedBy' in data) || isStr(data.processedBy, 128))
+        && (!('processedAt' in data) || isStr(data.processedAt, 40));
+    }
+
     // ------------------------------------------------------------------
     // RBAC User Profiles (`/users/{userId}`)
     // ------------------------------------------------------------------
@@ -1294,6 +1349,107 @@ service cloud.firestore {
 
         allow delete: if isWorkspaceAdmin(workspaceId)
           && isValidId(messageId)
+          && existing().ownerId == workspaceId
+          && hasValidParentWorkspace(workspaceId);
+      }
+
+      match /ceoDirectives/{directiveId} {
+        allow get: if isValidId(directiveId)
+          && hasValidParentWorkspace(workspaceId)
+          && canReadWorkspaceAll(workspaceId);
+
+        allow list: if existing().ownerId == workspaceId
+          && hasValidParentWorkspace(workspaceId)
+          && canReadWorkspaceAll(workspaceId);
+
+        allow create: if isValidId(directiveId)
+          && isWorkspaceCeo(workspaceId)
+          && isValidCeoDirective(incoming(), workspaceId)
+          && incoming().createdBy == request.auth.uid
+          && incoming().status == 'open'
+          && incoming().createdAt == request.time
+          && hasValidParentWorkspace(workspaceId);
+
+        allow update: if isValidId(directiveId)
+          && isWorkspaceAdmin(workspaceId)
+          && isValidCeoDirective(incoming(), workspaceId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && hasValidParentWorkspace(workspaceId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'adminReply', 'resolvedBy', 'resolvedByName', 'resolvedAt'
+          ]);
+
+        allow delete: if isWorkspaceAdmin(workspaceId)
+          && isValidId(directiveId)
+          && existing().ownerId == workspaceId
+          && hasValidParentWorkspace(workspaceId);
+      }
+
+      match /billPhotoSubmissions/{submissionId} {
+        allow get: if isValidId(submissionId)
+          && hasValidParentWorkspace(workspaceId)
+          && (
+            canReadWorkspaceAll(workspaceId)
+            || (
+              isWorkspaceStaff(workspaceId)
+              && (
+                existing().createdBy == request.auth.uid
+                || (
+                  userProfileDoc(request.auth.uid).role == 'office'
+                  && staffCanViewAll()
+                )
+              )
+            )
+          );
+
+        allow list: if existing().ownerId == workspaceId
+          && hasValidParentWorkspace(workspaceId)
+          && (
+            canReadWorkspaceAll(workspaceId)
+            || (
+              isWorkspaceStaff(workspaceId)
+              && (
+                existing().createdBy == request.auth.uid
+                || (
+                  userProfileDoc(request.auth.uid).role == 'office'
+                  && staffCanViewAll()
+                )
+              )
+            )
+          );
+
+        allow create: if isValidId(submissionId)
+          && isValidBillPhotoSubmission(incoming(), workspaceId)
+          && incoming().createdAt == request.time
+          && hasValidParentWorkspace(workspaceId)
+          && (
+            (
+              isWorkspaceAdmin(workspaceId)
+              && incoming().createdBy == request.auth.uid
+            )
+            || (
+              isWorkspaceStaff(workspaceId)
+              && incoming().createdBy == request.auth.uid
+              && incoming().status == 'pending'
+            )
+          );
+
+        allow update: if isValidId(submissionId)
+          && isWorkspaceAdmin(workspaceId)
+          && isValidBillPhotoSubmission(incoming(), workspaceId)
+          && hasValidParentWorkspace(workspaceId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().imageDataUrl == existing().imageDataUrl
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'linkedInvoiceId', 'processedBy', 'processedAt'
+          ]);
+
+        allow delete: if isWorkspaceAdmin(workspaceId)
+          && isValidId(submissionId)
           && existing().ownerId == workspaceId
           && hasValidParentWorkspace(workspaceId);
       }
