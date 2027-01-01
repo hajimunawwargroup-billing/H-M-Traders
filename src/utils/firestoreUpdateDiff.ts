@@ -21,6 +21,15 @@ const BILL_PHOTO_UPDATE_KEYS = [
   'processedAt',
 ] as const;
 
+const ORDER_SLIP_UPDATE_KEYS = [
+  'status',
+  'linkedInvoiceId',
+  'linkedInvoiceNo',
+  'processedBy',
+  'processedByName',
+  'processedAt',
+] as const;
+
 const APPROVAL_META_KEY_SET = new Set<string>(APPROVAL_META_KEYS);
 
 /**
@@ -72,6 +81,17 @@ export function computeMinimalFirestoreUpdateFields(
     return payload;
   }
 
+  if (sub === 'orderSlips') {
+    if (!isAdmin) return null;
+    const payload: Record<string, unknown> = {};
+    for (const key of ORDER_SLIP_UPDATE_KEYS) {
+      if (key in nextFields && nextFields[key] !== undefined) {
+        payload[key] = nextFields[key];
+      }
+    }
+    return payload;
+  }
+
   if (isAdmin && prevFields) {
     const allKeys = new Set([...Object.keys(prevFields), ...Object.keys(nextFields)]);
     const changedKeys: string[] = [];
@@ -81,7 +101,19 @@ export function computeMinimalFirestoreUpdateFields(
       }
     }
 
-    // 1. Approval-only updates across ALL 8 operational collections
+    // 1. Minimal Admin stock-only adjustment on products (matches firestore.rules stockQty rule)
+    if (
+      sub === 'products' &&
+      changedKeys.length > 0 &&
+      changedKeys.every((key) => key === 'stockQty' || key === 'updatedDate')
+    ) {
+      return {
+        stockQty: nextFields.stockQty,
+        updatedDate: nextFields.updatedDate,
+      };
+    }
+
+    // 2. Approval-only updates across ALL 8 operational collections
     if (
       changedKeys.length > 0 &&
       changedKeys.every((key) => APPROVAL_META_KEY_SET.has(key))
@@ -97,7 +129,7 @@ export function computeMinimalFirestoreUpdateFields(
       return payload;
     }
 
-    // 2. Cheque Pending -> Cleared / Bounced strict rule transitions
+    // 3. Cheque Pending -> Cleared / Bounced strict rule transitions
     if (sub === 'cheques' && prevFields.status === 'Pending') {
       if (
         nextFields.status === 'Cleared' &&

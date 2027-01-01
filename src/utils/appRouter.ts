@@ -11,6 +11,7 @@ export type AppRoute =
   | '/tracking'
   | '/chat'
   | '/bill-photos'
+  | '/order-slips'
   | '/settings';
 
 export interface RouteGuardResult {
@@ -32,6 +33,7 @@ const KNOWN_ROUTE_MAP: Readonly<Record<string, AppRoute>> = {
   '/tracking': '/tracking',
   '/chat': '/chat',
   '/bill-photos': '/bill-photos',
+  '/order-slips': '/order-slips',
   '/settings': '/settings',
 };
 
@@ -76,6 +78,8 @@ export function viewIdToRoute(view: ViewId): AppRoute {
       return '/chat';
     case 'billPhotos':
       return '/bill-photos';
+    case 'orderSlips':
+      return '/order-slips';
     default:
       return '/dashboard';
   }
@@ -103,6 +107,8 @@ export function routeToViewId(route: AppRoute): ViewId {
       return 'chat';
     case '/bill-photos':
       return 'billPhotos';
+    case '/order-slips':
+      return 'orderSlips';
     case '/':
     case '/dashboard':
     case '/settings':
@@ -146,6 +152,16 @@ export function resolveGuardedRoute(
       redirect: true,
       openSettings: false,
       deniedSettings: true,
+    };
+  }
+
+  // Rule 3b: Shop/legacy staff cannot access /order-slips even by direct URL.
+  if (requestedRoute === '/order-slips' && (role === 'shop' || role === 'staff')) {
+    return {
+      route: '/dashboard',
+      redirect: true,
+      openSettings: false,
+      deniedSettings: false,
     };
   }
 

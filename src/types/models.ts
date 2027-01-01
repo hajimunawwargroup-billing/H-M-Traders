@@ -7,7 +7,8 @@ export type ViewId =
   | 'reports'
   | 'tracking'
   | 'chat'
-  | 'billPhotos';
+  | 'billPhotos'
+  | 'orderSlips';
 
 export type ProductCategory = string;
 
@@ -153,6 +154,80 @@ export interface BillPhotoSubmission {
   createdAt: string;
   processedBy?: string;
   processedAt?: string;
+}
+
+export type OrderSlipStatus = 'pending' | 'processed';
+export type OrderSlipConfidence = 'high' | 'medium' | 'low';
+
+export interface OrderSlip {
+  id: string;
+  staffUid: string;
+  staffName: string;
+  staffRole: UserRole;
+  partyId?: string;
+  partyName: string;
+  note: string;
+  imageDataUrl: string;
+  status: OrderSlipStatus;
+  linkedInvoiceId?: string;
+  linkedInvoiceNo?: string;
+  processedBy?: string;
+  processedByName?: string;
+  processedAt?: string;
+  createdAt: string;
+}
+
+export interface OrderSlipExtractedItem {
+  rawText: string;
+  matchedQuery: string;
+  qty: number;
+  unit: string;
+  rate: number;
+  confidence: OrderSlipConfidence;
+  ambiguityQuestion?: string;
+}
+
+export interface OrderSlipExtractionResult {
+  partyName: string;
+  phone: string;
+  items: OrderSlipExtractedItem[];
+  overallQuestions: string[];
+}
+
+export type AgentProposalKind =
+  | 'none'
+  | 'sales_invoice'
+  | 'approve_staff_entry'
+  | 'adjust_stock';
+
+export type AgentProposalOutcome =
+  | 'none'
+  | 'proposed'
+  | 'executed'
+  | 'rejected'
+  | 'error';
+
+export interface AgentToolTraceStep {
+  step: number;
+  toolName: string;
+  sanitizedArgs: Record<string, unknown>;
+  resultSummary: string;
+}
+
+export interface AgentLogEntry {
+  id: string;
+  uid: string;
+  adminName: string;
+  workspaceId: string;
+  prompt: string;
+  stepCount: number;
+  toolNames: string[];
+  stepsJson: string;
+  proposalKind: AgentProposalKind;
+  proposalOutcome: AgentProposalOutcome;
+  replyPreview: string;
+  createdAtIso: string;
+  createdAt?: string;
 }
 
 export type SalesReturnCondition = 'resellable' | 'damaged';

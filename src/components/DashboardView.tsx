@@ -1,5 +1,5 @@
 import { lazy, Suspense, useMemo } from 'react';
-import { ArrowRight, ClockAlert, FilePlus2, Landmark, PackagePlus, Plus } from 'lucide-react';
+import { ArrowRight, Camera, ClockAlert, FilePlus2, Landmark, PackagePlus, Plus } from 'lucide-react';
 import type {
   AppAccessMode,
   AppState,
@@ -34,6 +34,8 @@ interface DashboardViewProps {
   accessMode?: AppAccessMode;
   userRole?: UserRole;
   ceoDirectives?: CeoDirective[];
+  pendingOrderSlipCount?: number;
+  onNavigateOrderSlips?: () => void;
   onResolveCeoDirective?: (directive: CeoDirective, adminReply: string) => Promise<void>;
   onToast?: (message: string, tone?: 'success' | 'error') => void;
   onApproveRecord?: (collection: ApprovalCollectionKey, id: string) => void;
@@ -52,6 +54,8 @@ export function DashboardView({
   accessMode = 'owner',
   userRole,
   ceoDirectives = [],
+  pendingOrderSlipCount = 0,
+  onNavigateOrderSlips,
   onResolveCeoDirective,
   onToast,
   onApproveRecord,
@@ -125,6 +129,18 @@ export function DashboardView({
             >
               <Plus className="h-4 w-4 text-slate-600 dark:text-slate-400" aria-hidden="true" />
               Add Product
+            </button>
+          )}
+          {onNavigateOrderSlips && (userRole === 'market' || (userRole === 'admin' && pendingOrderSlipCount > 0)) && (
+            <button
+              type="button"
+              onClick={onNavigateOrderSlips}
+              className="inline-flex w-full items-center justify-center gap-2 rounded-md border border-blue-300 bg-blue-50 px-4 py-2.5 text-sm font-semibold text-blue-900 transition-colors hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/50 dark:text-blue-200 whitespace-nowrap sm:w-auto"
+            >
+              <Camera className="h-4 w-4 text-blue-700 dark:text-blue-400" aria-hidden="true" />
+              {userRole === 'market'
+                ? 'Send Order Slip'
+                : `Order Slips (${pendingOrderSlipCount})`}
             </button>
           )}
         </div>

@@ -6,6 +6,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { detectProductWithAi, scanBillWithAi } from './server/aiHandlers';
 import { generateAssistantReply } from './server/assistant';
+import { handleAdminAgentHttpRequest } from './server/adminAgent.js';
+import { handleScanOrderSlipHttpRequest } from './server/orderSlipScanner.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -110,6 +112,14 @@ async function startServer() {
     } catch (err) {
       sendApiError(res, err, 'H.M AI Assistant could not respond right now. Please try again.');
     }
+  });
+
+  app.post('/api/admin-agent', async (req: Request, res: Response) => {
+    await handleAdminAgentHttpRequest(req, res);
+  });
+
+  app.post('/api/scan-order-slip', async (req: Request, res: Response) => {
+    await handleScanOrderSlipHttpRequest(req, res);
   });
 
   const isProduction = process.env.NODE_ENV === 'production' || process.argv.includes('--prod');

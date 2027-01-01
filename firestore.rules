@@ -115,6 +115,21 @@ service cloud.firestore {
         );
     }
 
+    function isActiveAdminUser() {
+      return isSignedIn()
+        && hasUserProfile(request.auth.uid)
+        && userProfileDoc(request.auth.uid).active == true
+        && !isWhitelistedCeoAuth()
+        && (
+          userProfileDoc(request.auth.uid).role == 'admin'
+          || (
+            ('email' in request.auth.token)
+            && request.auth.token.email is string
+            && request.auth.token.email.lower() == 'mustafaischoolpakistan@gmail.com'
+          )
+        );
+    }
+
     // Workspace CEO: whitelisted CEO auth or an active CEO profile bound to this workspace (read-only oversight)
     function isWorkspaceCeo(workspaceId) {
       return isSignedIn()
@@ -649,6 +664,62 @@ service cloud.firestore {
         && (!('processedAt' in data) || isStr(data.processedAt, 40));
     }
 
+    function isValidOrderSlip(data, workspaceId) {
+      return data.keys().hasAll([
+          'ownerId', 'staffUid', 'staffName', 'staffRole', 'partyName', 'note',
+          'imageDataUrl', 'status', 'createdAtIso', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'staffUid', 'staffName', 'staffRole', 'partyId', 'partyName',
+          'note', 'imageDataUrl', 'status', 'linkedInvoiceId', 'linkedInvoiceNo',
+          'processedBy', 'processedByName', 'processedAt', 'createdAtIso', 'createdAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == workspaceId
+        && isValidId(data.staffUid)
+        && isNonEmptyStr(data.staffName, 120)
+        && data.staffRole in ['admin', 'market', 'office']
+        && (!('partyId' in data) || isStr(data.partyId, 128))
+        && isStr(data.partyName, 160)
+        && isStr(data.note, 300)
+        && data.imageDataUrl is string
+        && data.imageDataUrl.size() >= 32
+        && data.imageDataUrl.size() <= 450000
+        && data.status in ['pending', 'processed']
+        && (!('linkedInvoiceId' in data) || isStr(data.linkedInvoiceId, 128))
+        && (!('linkedInvoiceNo' in data) || isStr(data.linkedInvoiceNo, 40))
+        && (!('processedBy' in data) || isStr(data.processedBy, 128))
+        && (!('processedByName' in data) || isStr(data.processedByName, 120))
+        && (!('processedAt' in data) || isStr(data.processedAt, 40))
+        && isNonEmptyStr(data.createdAtIso, 40)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAgentLog(data) {
+      return data.keys().hasAll([
+          'uid', 'adminName', 'workspaceId', 'prompt', 'stepCount', 'toolNames',
+          'stepsJson', 'proposalKind', 'proposalOutcome', 'replyPreview',
+          'createdAtIso', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'adminName', 'workspaceId', 'prompt', 'stepCount', 'toolNames',
+          'stepsJson', 'proposalKind', 'proposalOutcome', 'replyPreview',
+          'createdAtIso', 'createdAt'
+        ])
+        && isValidId(data.uid)
+        && isNonEmptyStr(data.adminName, 120)
+        && isValidId(data.workspaceId)
+        && isNonEmptyStr(data.prompt, 1000)
+        && data.stepCount is int && data.stepCount >= 0 && data.stepCount <= 10
+        && data.toolNames is list && data.toolNames.size() <= 20
+        && isStr(data.stepsJson, 12000)
+        && data.proposalKind in ['none', 'sales_invoice', 'approve_staff_entry', 'adjust_stock']
+        && data.proposalOutcome in ['none', 'proposed', 'executed', 'rejected', 'error']
+        && isStr(data.replyPreview, 1000)
+        && isNonEmptyStr(data.createdAtIso, 40)
+        && data.createdAt is timestamp;
+    }
+
     // ------------------------------------------------------------------
     // RBAC User Profiles (`/users/{userId}`)
     // ------------------------------------------------------------------
@@ -713,6 +784,22 @@ service cloud.firestore {
         ]);
 
       allow delete: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // Admin-Only Agentic CFO Audit Logs (`/agent_logs/{logId}`)
+    // ------------------------------------------------------------------
+    match /agent_logs/{logId} {
+      allow get, list: if isActiveAdminUser() && existing().workspaceId == userProfileDoc(request.auth.uid).workspaceId;
+
+      allow create: if isActiveAdminUser()
+        && isValidId(logId)
+        && isValidAgentLog(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().workspaceId == userProfileDoc(request.auth.uid).workspaceId
+        && incoming().createdAt == request.time;
+
+      allow update, delete: if false;
     }
 
     // ------------------------------------------------------------------
@@ -1452,6 +1539,67 @@ service cloud.firestore {
           && isValidId(submissionId)
           && existing().ownerId == workspaceId
           && hasValidParentWorkspace(workspaceId);
+      }
+
+      match /orderSlips/{slipId} {
+        allow get: if isValidId(slipId)
+          && hasValidParentWorkspace(workspaceId)
+          && (
+            canReadWorkspaceAll(workspaceId)
+            || (
+              isWorkspaceStaff(workspaceId)
+              && userProfileDoc(request.auth.uid).role in ['market', 'office']
+              && existing().staffUid == request.auth.uid
+            )
+          );
+
+        allow list: if existing().ownerId == workspaceId
+          && hasValidParentWorkspace(workspaceId)
+          && (
+            canReadWorkspaceAll(workspaceId)
+            || (
+              isWorkspaceStaff(workspaceId)
+              && userProfileDoc(request.auth.uid).role in ['market', 'office']
+              && existing().staffUid == request.auth.uid
+            )
+          );
+
+        allow create: if isValidId(slipId)
+          && isValidOrderSlip(incoming(), workspaceId)
+          && incoming().createdAt == request.time
+          && hasValidParentWorkspace(workspaceId)
+          && incoming().status == 'pending'
+          && (
+            (
+              isWorkspaceAdmin(workspaceId)
+              && incoming().staffUid == request.auth.uid
+              && incoming().staffRole == 'admin'
+            )
+            || (
+              isWorkspaceStaff(workspaceId)
+              && userProfileDoc(request.auth.uid).role in ['market', 'office']
+              && incoming().staffUid == request.auth.uid
+              && incoming().staffRole == userProfileDoc(request.auth.uid).role
+            )
+          );
+
+        allow update: if isValidId(slipId)
+          && isWorkspaceAdmin(workspaceId)
+          && isValidOrderSlip(incoming(), workspaceId)
+          && hasValidParentWorkspace(workspaceId)
+          && existing().status == 'pending'
+          && incoming().status == 'processed'
+          && incoming().ownerId == existing().ownerId
+          && incoming().staffUid == existing().staffUid
+          && incoming().staffName == existing().staffName
+          && incoming().staffRole == existing().staffRole
+          && incoming().imageDataUrl == existing().imageDataUrl
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'linkedInvoiceId', 'linkedInvoiceNo', 'processedBy', 'processedByName', 'processedAt'
+          ]);
+
+        allow delete: if false;
       }
     }
   }

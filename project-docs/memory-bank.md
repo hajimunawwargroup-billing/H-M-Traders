@@ -5,7 +5,7 @@
 ## Production & Hosting
 - **Live URL:** https://h-m-traders.vercel.app/ (strictly Vercel; legacy Netlify leftovers removed in `10222f7`)
 - **Firebase Project:** `gen-lang-client-0957663697` (Firestore **Spark** free tier; Auth: Google Sign-In + Email/Password)
-- **Vercel Invariants:** `vercel.json` excludes `/api/` from SPA rewrite (`/((?!api/).*)` -> `/index.html`); `/api/*.js` / `/api/*.ts` keep explicit `.js` ESM relative imports; active AI endpoints: `/api/health`, `/api/ai/assistant`, `/api/ai/[action]`, `/api/scan-bill`.
+- **Vercel Invariants:** `vercel.json` excludes `/api/` from SPA rewrite (`/((?!api/).*)` -> `/index.html`); `/api/*.js` / `/api/*.ts` keep explicit `.js` ESM relative imports; active AI endpoints: `/api/health`, `/api/ai/assistant`, `/api/ai/[action]`, `/api/scan-bill`, `/api/admin-agent`, `/api/scan-order-slip` (last two strictly double-locked by `verifyFirebaseAdminRequest` against named DB `ai-studio-hmtradersinvento-34ec143c-517d-4086-bfc0-e21e0c06d1b3`).
 
 ## Active 5-Role RBAC Contract
 - **`admin` (`hajimunawwargroup@gmail.com`, `mustafaischoolpakistan@gmail.com`):** Full CRUD, approvals, deletes, user/role assignment (`office`/`shop`/`market`), bulk pricing, settings, backup/restore, resolves `ceoDirectives`, processes `billPhotoSubmissions`.
@@ -15,10 +15,10 @@
 - **`market`:** Field sales (`invoices`, `parties`, `expenses`, `payments`, `cheques`, `fieldVisits` GPS/manual check-ins, `billPhotoSubmissions`, `staffMessages` own thread); `canCreatePurchase`/`canCreateProduct`/`canRecordReturn` = `false`; zero delete.
 
 ## Active Firestore Collections
-- **Top-level:** `users/{uid}`, `workspaces/{wsId}`
+- **Top-level:** `users/{uid}`, `workspaces/{wsId}`, `agent_logs/{logId}` (Admin-only immutable audit trail; `update, delete: if false`)
 - **Core 8 operational:** `invoices`, `purchases`, `payments`, `salesReturns`, `expenses`, `cheques`, `parties`, `products`
 - **Admin + CEO cost isolation:** `productCosts/{productId}`
-- **Field Ops & Directives:** `fieldVisits`, `staffMessages`, `ceoDirectives`, `billPhotoSubmissions`
+- **Field Ops & Directives:** `fieldVisits`, `staffMessages`, `ceoDirectives`, `billPhotoSubmissions`, `orderSlips` (`market`/`office`/`admin` create, Admin HITL side-by-side AI review & invoice gen, `delete: if false`)
 
 ## Key Technical Guardrails
 - **Bundle & PWA:** Keep main `index-*.js` well `< 1000 KB` via `React.lazy` & Rolldown `codeSplitting`; keep `dist/sw.js` intact.
@@ -29,9 +29,9 @@
 - **Tooling:** Windows PowerShell 5.1 (no `&&`/`||`; prepend `C:\Program Files\nodejs`, use `.cmd` wrappers); `.vscode/` is gitignored.
 
 ## Latest Verified Baseline
-- **Commit / Branch:** `5646623` (`main`, `firestore.rules` deployed live to `gen-lang-client-0957663697`)
-- **QA Gate (`qa-gate.ps1`):** `firestore.rules` ESLint `0` errors · `tsc --noEmit` `0` errors · **`112/112`** tests passing (`20` test files) · Vite + PWA build `PASS`
-- **Bundle & Live Health (`ops-status.ps1`):** `index-DgGpSQy-.js` = **`718.5 KB`** (`0.70 MB`) · `sw.js` present · `/api/health` = `200` (`0/3` fails, avg `604.7ms`)
+- **Branch / Latest Release:** `feat/admin-agentic-cfo-buddy` (merging into `main`; `firestore.rules` covering `agent_logs` & `orderSlips` deploying to `gen-lang-client-0957663697`)
+- **QA Gate (`qa-gate.ps1`):** `firestore.rules` ESLint `0` errors · `tsc --noEmit` `0` errors · **`132/132`** tests passing (`22` test files) · Vite + PWA build `PASS`
+- **Bundle Sizes:** `index-CGtsGhW0.js` = **`705.0 KB`** (`0.69 MB`) · lazy `AiAssistantDrawer` = **`59.5 KB`** (Admin-only) · lazy `OrderSlipsView` = **`31.5 KB`** · `sw.js` present (`35` precache entries)
 - **Open Backlog (`project-tasks/hm-traders-tasklist.md`):** `0` open (`9` completed)
 
 ## Existing Skills & Scripts

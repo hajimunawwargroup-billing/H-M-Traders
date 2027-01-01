@@ -22,6 +22,7 @@ import type {
   Expense,
   FieldVisit,
   Invoice,
+  OrderSlip,
   Party,
   PartyType,
   Payment,
@@ -77,6 +78,16 @@ import {
   countOpenCeoDirectives,
   countPendingBillPhotos,
 } from './utils/ceoDirectivesAndPhotos';
+import {
+  createOrderSlipDoc,
+  subscribeOrderSlips,
+  updateOrderSlipProcessedDoc,
+} from './store/orderSlipsSync';
+import {
+  buildOrderSlipPayload,
+  buildOrderSlipProcessedNext,
+  countPendingOrderSlips,
+} from './utils/orderSlips';
 import {
   buildFieldVisitPayload,
   captureOptionalGpsPosition,
@@ -166,6 +177,9 @@ const LazyStaffChatPanel = lazy(() =>
 const LazyBillPhotosQueueView = lazy(() =>
   import('./components/BillPhotosQueueView').then((m) => ({ default: m.BillPhotosQueueView })),
 );
+const LazyOrderSlipsView = lazy(() =>
+  import('./components/OrderSlipsView').then((m) => ({ default: m.OrderSlipsView })),
+);
 import { InventoryView } from './components/InventoryView';
 import { SalesView, type SalesSubView } from './components/SalesView';
 import { PurchasesView } from './components/PurchasesView';
@@ -188,7 +202,9 @@ import {
 import { ChequeModal } from './components/ChequeModal';
 import { SendQueueModal } from './components/SendQueueModal';
 import { BillScanModal } from './components/BillScanModal';
-import { AiAssistantDrawer } from './components/AiAssistantDrawer';
+const LazyAiAssistantDrawer = lazy(() =>
+  import('./components/AiAssistantDrawer').then((m) => ({ default: m.AiAssistantDrawer })),
+);
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { PWAUpdateBanner } from './components/PWAUpdateBanner';
 import { Toast, type ToastMessage } from './components/Toast';
@@ -226,6 +242,7 @@ export function App() {
   const [staffMessages, setStaffMessages] = useState<StaffMessage[]>([]);
   const [ceoDirectives, setCeoDirectives] = useState<CeoDirective[]>([]);
   const [billPhotoSubmissions, setBillPhotoSubmissions] = useState<BillPhotoSubmission[]>([]);
+  const [orderSlips, setOrderSlips] = useState<OrderSlip[]>([]);
   const [activeBillPhoto, setActiveBillPhoto] = useState<BillPhotoSubmission | null>(null);
   const loginIntentRef = useRef<'admin' | 'staff' | undefined>(undefined);
   const lastAuthUidRef = useRef<string | null>(null);
@@ -256,6 +273,13 @@ export function App() {
     userProfile?.role,
   );
   const isAuthenticated = Boolean(cloudUser && userProfile && userProfile.active);
+  const canUseAdminAgent = Boolean(
+    isAuthenticated &&
+      userProfile?.role === 'admin' &&
+      userProfile?.active === true &&
+      cloudUser &&
+      activeWorkspaceId,
+  );
 
   const currentActor: AuditActor | undefined = useMemo(
     () =>
@@ -278,6 +302,11 @@ export function App() {
   const pendingBillPhotoCount = useMemo(
     () => countPendingBillPhotos(billPhotoSubmissions),
     [billPhotoSubmissions],
+  );
+
+  const pendingOrderSlipCount = useMemo(
+    () => countPendingOrderSlips(orderSlips),
+    [orderSlips],
   );
 
   const openCeoDirectiveCount = useMemo(
@@ -515,6 +544,7 @@ export function App() {
         setStaffMessages([]);
         setCeoDirectives([]);
         setBillPhotoSubmissions([]);
+        setOrderSlips([]);
         setActiveBillPhoto(null);
         setAccessMode('staff');
         setPendingWriteCount(0);
@@ -687,6 +717,17 @@ export function App() {
             if (active) appendSyncError(err, 'billPhotoSubmissions');
           },
         );
+        const unsubOrderSlips = subscribeOrderSlips(
+          wsId,
+          profile.role,
+          user.uid,
+          (list) => {
+            if (active) setOrderSlips(list);
+          },
+          (err) => {
+            if (active) appendSyncError(err, 'orderSlips');
+          },
+        );
         const prevUnsubCloud = unsubCloud;
         unsubCloud = () => {
           if (prevUnsubCloud) prevUnsubCloud();
@@ -694,6 +735,7 @@ export function App() {
           unsubMessages();
           unsubDirectives();
           unsubBillPhotos();
+          unsubOrderSlips();
         };
       } catch (err) {
         loginIntentRef.current = undefined;
@@ -1603,6 +1645,89 @@ export function App() {
     [perms.canApproveRecords, currentActor, showToast],
   );
 
+  const handleAgentCreateInvoice = useCallback(
+    async (input: CreateInvoiceInput): Promise<Invoice> => {
+      if (!canUseAdminAgent || !currentActor) {
+        throw new Error('Only active Admin can save agent-proposed invoices.');
+      }
+      const { state: next, invoice, payment, createdParty } = createInvoice(stateRef.current, {
+        ...input,
+        accessMode: 'owner',
+        maxStaffDiscountPercent: stateRef.current.company.maxStaffDiscountPercent,
+        actor: currentActor,
+      });
+
+      if (cloudUser && activeWorkspaceId && cloudReadyRef.current && navigator.onLine) {
+        setCloudSyncState('syncing');
+        await commitInvoiceTransaction(
+          activeWorkspaceId,
+          invoice,
+          payment,
+          knownPathsRef.current,
+          createdParty,
+        );
+        skipNextDeltaSyncRef.current = true;
+        setLastSyncedAt(new Date().toISOString());
+        setCloudSyncState('synced');
+      }
+
+      stateRef.current = next;
+      setState(next);
+      showToast(`Saved Inv No. ${invoice.invoiceNo} and updated stock`);
+      return invoice;
+    },
+    [canUseAdminAgent, currentActor, cloudUser, activeWorkspaceId, showToast],
+  );
+
+  const handleAgentApproveEntry = useCallback(
+    async (collection: ApprovalCollectionKey, id: string): Promise<void> => {
+      if (!canUseAdminAgent || !currentActor) {
+        throw new Error('Only active Admin can approve entries.');
+      }
+      const next = setRecordApprovalStatus(
+        stateRef.current,
+        collection,
+        id,
+        'approved',
+        currentActor,
+      );
+      stateRef.current = next;
+      setState(next);
+      showToast('Record approved by Admin');
+    },
+    [canUseAdminAgent, currentActor, showToast],
+  );
+
+  const handleAgentAdjustStock = useCallback(
+    async (productId: string, newQty: number, reason: string): Promise<void> => {
+      if (!canUseAdminAgent) {
+        throw new Error('Only active Admin can adjust stock.');
+      }
+      const safeQty = Math.max(0, Math.round(newQty * 100) / 100);
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const target = stateRef.current.products.find((p) => p.id === productId);
+      if (!target) {
+        throw new Error('Product not found for stock adjustment.');
+      }
+      const next: AppState = {
+        ...stateRef.current,
+        products: stateRef.current.products.map((p) =>
+          p.id === productId ? { ...p, stockQty: safeQty, updatedAt: todayIso } : p,
+        ),
+      };
+      stateRef.current = next;
+      setState(next);
+      showToast(`Stock adjusted for ${target.name} → ${safeQty} ${target.unit} (${reason})`);
+    },
+    [canUseAdminAgent, showToast],
+  );
+
+  const handleOpenAiAssistantSafe = useCallback(() => {
+    if (canUseAdminAgent) {
+      setAiAssistantOpen(true);
+    }
+  }, [canUseAdminAgent]);
+
   // Verified Full Backup Restore & Admin Wipe Demo Data
   const handleRestoreValidatedBackup = async (
     validated: Extract<ValidatedBackupResult, { ok: true }>,
@@ -1743,6 +1868,7 @@ export function App() {
         pendingApprovalCount={pendingApprovalCount}
         unreadChatCount={unreadChatCount}
         pendingBillPhotoCount={pendingBillPhotoCount}
+        pendingOrderSlipCount={pendingOrderSlipCount}
         openCeoDirectiveCount={openCeoDirectiveCount}
         theme={theme}
         isOnline={isOnline}
@@ -1769,7 +1895,7 @@ export function App() {
         onQuickNewPurchase={() => handleQuickNewPurchase()}
         onOpenSettings={handleOpenSettings}
         onOpenQuickStartGuide={() => setQuickStartOpen(true)}
-        onOpenAiAssistant={() => setAiAssistantOpen(true)}
+        onOpenAiAssistant={handleOpenAiAssistantSafe}
         onToggleTheme={handleToggleTheme}
         onOpenAccountModal={() => setAuthModalOpen(true)}
         onSignOutCloud={handleSignOutCloud}
@@ -1813,6 +1939,8 @@ export function App() {
               accessMode={effectiveAccessMode}
               userRole={userProfile.role}
               ceoDirectives={ceoDirectives}
+              pendingOrderSlipCount={pendingOrderSlipCount}
+              onNavigateOrderSlips={() => handleNavigate('orderSlips')}
               onResolveCeoDirective={
                 activeWorkspaceId && currentActor && userProfile.role === 'admin'
                   ? async (directive, adminReply) => {
@@ -2205,6 +2333,73 @@ export function App() {
             />
           </Suspense>
         )}
+        {activeView === 'orderSlips' &&
+          userProfile.role !== 'shop' &&
+          userProfile.role !== 'staff' && (
+            <Suspense
+              fallback={
+                <div className="p-8 text-center text-sm text-slate-500">
+                  Loading Order Slips…
+                </div>
+              }
+            >
+              <LazyOrderSlipsView
+                slips={orderSlips}
+                customers={scopedCustomers}
+                products={scopedState.products}
+                invoices={scopedState.invoices}
+                company={scopedState.company}
+                currentActor={currentActor}
+                userRole={userProfile.role}
+                isOnline={isOnline}
+                getIdToken={
+                  userProfile.role === 'admin' && cloudUser
+                    ? () => cloudUser.getIdToken()
+                    : undefined
+                }
+                onSubmitSlip={
+                  activeWorkspaceId && currentActor && userProfile.role !== 'ceo'
+                    ? async ({ file, partyId, partyName, note }) => {
+                        const { compressOrderSlipForFirestore } = await import(
+                          './utils/billPhotoCompress'
+                        );
+                        const compressed = await compressOrderSlipForFirestore(file);
+                        const slip = buildOrderSlipPayload({
+                          actor: currentActor,
+                          imageDataUrl: compressed.imageDataUrl,
+                          partyId,
+                          partyName,
+                          note,
+                        });
+                        return createOrderSlipDoc(activeWorkspaceId, slip);
+                      }
+                    : undefined
+                }
+                onGenerateInvoiceFromSlip={
+                  activeWorkspaceId && currentActor && userProfile.role === 'admin'
+                    ? async (slip, invoiceInput) => {
+                        const invoice = await handleAgentCreateInvoice(invoiceInput);
+                        const nextSlip = buildOrderSlipProcessedNext(
+                          slip,
+                          currentActor,
+                          invoice.id,
+                          invoice.invoiceNo,
+                        );
+                        await updateOrderSlipProcessedDoc(
+                          activeWorkspaceId,
+                          slip,
+                          nextSlip,
+                          true,
+                        );
+                        return invoice;
+                      }
+                    : undefined
+                }
+                onOpenInvoice={handleOpenInvoice}
+                onToast={showToast}
+              />
+            </Suspense>
+          )}
       </AppShell>
 
       <ProductModal
@@ -2366,14 +2561,25 @@ export function App() {
         }}
       />
 
-      <AiAssistantDrawer
-        open={aiAssistantOpen}
-        isOnline={isOnline}
-        state={scopedState}
-        accessMode={effectiveAccessMode}
-        onOpen={() => setAiAssistantOpen(true)}
-        onClose={() => setAiAssistantOpen(false)}
-      />
+      {canUseAdminAgent && cloudUser && activeWorkspaceId && currentActor && (
+        <Suspense fallback={null}>
+          <LazyAiAssistantDrawer
+            open={aiAssistantOpen}
+            isOnline={isOnline}
+            state={state}
+            actor={currentActor}
+            workspaceId={activeWorkspaceId}
+            getIdToken={() => cloudUser.getIdToken()}
+            onOpen={() => setAiAssistantOpen(true)}
+            onClose={() => setAiAssistantOpen(false)}
+            onExecuteCreateInvoice={handleAgentCreateInvoice}
+            onExecuteApproveEntry={handleAgentApproveEntry}
+            onExecuteAdjustStock={handleAgentAdjustStock}
+            onOpenInvoice={handleOpenInvoice}
+            onToast={showToast}
+          />
+        </Suspense>
+      )}
 
       <ConfirmDialog
         open={Boolean(pendingConfirm)}

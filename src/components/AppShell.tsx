@@ -53,6 +53,7 @@ export interface AppShellProps {
   pendingApprovalCount?: number;
   unreadChatCount?: number;
   pendingBillPhotoCount?: number;
+  pendingOrderSlipCount?: number;
   openCeoDirectiveCount?: number;
   theme: ThemeMode;
   isOnline: boolean;
@@ -94,6 +95,7 @@ const NAV_ITEMS: { id: ViewId; label: string; shortcut: string; icon: typeof Lay
   { id: 'tracking', label: 'Field Tracking', shortcut: 'T', icon: MapPin },
   { id: 'chat', label: 'Team Chat', shortcut: 'C', icon: MessageSquare },
   { id: 'billPhotos', label: 'Bill Photos', shortcut: 'F', icon: Camera },
+  { id: 'orderSlips', label: 'Order Slips', shortcut: 'O', icon: ClipboardCheck },
 ];
 
 export function AppShell({
@@ -103,6 +105,7 @@ export function AppShell({
   pendingApprovalCount = 0,
   unreadChatCount = 0,
   pendingBillPhotoCount = 0,
+  pendingOrderSlipCount = 0,
   openCeoDirectiveCount = 0,
   theme,
   isOnline,
@@ -229,7 +232,12 @@ export function AppShell({
       </div>
 
       <nav aria-label="Primary navigation" className="flex-1 space-y-1 px-3 py-4">
-        {NAV_ITEMS.map((item) => {
+        {NAV_ITEMS.filter((item) => {
+          if (item.id === 'orderSlips' && (userRole === 'shop' || userRole === 'staff')) {
+            return false;
+          }
+          return true;
+        }).map((item) => {
           const Icon = item.icon;
           const isActive = activeView === item.id;
           return (
@@ -273,6 +281,10 @@ export function AppShell({
                 <span className="rounded-full bg-amber-500 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
                   {pendingBillPhotoCount}
                 </span>
+              ) : item.id === 'orderSlips' && pendingOrderSlipCount > 0 ? (
+                <span className="rounded-full bg-blue-700 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
+                  {pendingOrderSlipCount}
+                </span>
               ) : (
                 <span
                   className={`font-mono text-[11px] ${
@@ -289,32 +301,34 @@ export function AppShell({
           );
         })}
 
-        <div className="pt-2">
-          <button
-            type="button"
-            onClick={() => {
-              setMobileMenuOpen(false);
-              onOpenAiAssistant();
-            }}
-            data-testid="sidebar-ai-assistant-btn"
-            className="flex w-full items-center justify-between gap-2 rounded-md border border-blue-200/90 bg-blue-50/70 px-3 py-2.5 text-sm font-semibold text-blue-900 transition-colors hover:border-blue-300 hover:bg-blue-100/75 whitespace-nowrap dark:border-blue-800/80 dark:bg-blue-950/45 dark:text-blue-200 dark:hover:border-blue-700 dark:hover:bg-blue-950/75"
-          >
-            <span className="flex items-center gap-2.5">
-              <Sparkles className="h-4 w-4 shrink-0 text-blue-700 dark:text-blue-400" aria-hidden="true" />
-              H.M AI Assistant
-            </span>
-            {isOnline ? (
-              <span className="rounded bg-blue-700/10 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-blue-800 dark:bg-blue-400/15 dark:text-blue-300">
-                AI
+        {userRole === 'admin' && (
+          <div className="pt-2">
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                onOpenAiAssistant();
+              }}
+              data-testid="sidebar-ai-assistant-btn"
+              className="flex w-full items-center justify-between gap-2 rounded-md border border-blue-200/90 bg-blue-50/70 px-3 py-2.5 text-sm font-semibold text-blue-900 transition-colors hover:border-blue-300 hover:bg-blue-100/75 whitespace-nowrap dark:border-blue-800/80 dark:bg-blue-950/45 dark:text-blue-200 dark:hover:border-blue-700 dark:hover:bg-blue-950/75"
+            >
+              <span className="flex items-center gap-2.5">
+                <Sparkles className="h-4 w-4 shrink-0 text-blue-700 dark:text-blue-400" aria-hidden="true" />
+                H.M CFO &amp; Ops AI
               </span>
-            ) : (
-              <span className="inline-flex items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-950/70 dark:text-amber-300">
-                <WifiOff className="h-2.5 w-2.5" aria-hidden="true" />
-                Offline
-              </span>
-            )}
-          </button>
-        </div>
+              {isOnline ? (
+                <span className="rounded bg-blue-700/10 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-blue-800 dark:bg-blue-400/15 dark:text-blue-300">
+                  AI
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-950/70 dark:text-amber-300">
+                  <WifiOff className="h-2.5 w-2.5" aria-hidden="true" />
+                  Offline
+                </span>
+              )}
+            </button>
+          </div>
+        )}
       </nav>
 
       <div className="space-y-1.5 border-t border-slate-200 p-3 dark:border-slate-800">

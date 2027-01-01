@@ -169,3 +169,75 @@ export async function compressBillPhotoForFirestore(
     'Bill photo is still above 300 KB after compression. Please retake a clearer, closer photo.',
   );
 }
+
+// Order slips use slightly higher resolution (~1200px, JPEG ~0.75) for handwritten Urdu/English legibility
+export const FIRESTORE_ORDER_SLIP_MAX_CHARS = 450_000;
+
+export function validateOrderSlipDataUrl(dataUrl: string): boolean {
+  if (typeof dataUrl !== 'string') return false;
+  const trimmed = dataUrl.trim();
+  if (!trimmed.startsWith('data:image/jpeg;base64,')) return false;
+  return trimmed.length >= 32 && trimmed.length < FIRESTORE_ORDER_SLIP_MAX_CHARS;
+}
+
+/**
+ * Compresses a handwritten market order slip photo client-side via Canvas
+ * (starting at max width ~1200px, JPEG quality ~0.75) while keeping the final
+ * base64 data URL strictly below 450 KB for Firestore Spark plan & /api/ limits.
+ */
+export async function compressOrderSlipForFirestore(
+  file: File,
+): Promise<CompressedFirestoreBillPhoto> {
+  const dataUrl = await readFileAsDataUrl(file);
+  const img = await loadImage(dataUrl);
+
+  const srcWidth = img.naturalWidth || img.width || 1200;
+  const srcHeight = img.naturalHeight || img.height || 1200;
+
+  let maxW = 1200;
+  let quality = 0.75;
+  let bestDataUrl = '';
+  let targetWidth = srcWidth;
+  let targetHeight = srcHeight;
+
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Browser canvas is unavailable for image compression.');
+  }
+
+  for (let pass = 0; pass < 8; pass++) {
+    const scale = srcWidth > maxW ? maxW / srcWidth : 1;
+    targetWidth = Math.max(1, Math.round(srcWidth * scale));
+    targetHeight = Math.max(1, Math.round(srcHeight * scale));
+    canvas.width = targetWidth;
+    canvas.height = targetHeight;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, targetWidth, targetHeight);
+    ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
+
+    bestDataUrl = canvas.toDataURL('image/jpeg', quality);
+    if (bestDataUrl.length < FIRESTORE_ORDER_SLIP_MAX_CHARS) {
+      return {
+        imageDataUrl: bestDataUrl,
+        originalBytes: file.size,
+        dataUrlChars: bestDataUrl.length,
+        width: targetWidth,
+        height: targetHeight,
+      };
+    }
+
+    if (quality > 0.45) {
+      quality = Math.round((quality - 0.08) * 100) / 100;
+    } else if (maxW > 800) {
+      maxW = Math.max(800, maxW - 140);
+      quality = 0.62;
+    } else {
+      break;
+    }
+  }
+
+  throw new Error(
+    'Order slip photo is still too large after compression. Please retake a closer photo.',
+  );
+}
