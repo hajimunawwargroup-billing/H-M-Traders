@@ -1,5 +1,11 @@
 import crypto from 'node:crypto';
-import { FunctionCallingConfigMode, GoogleGenAI, Type } from '@google/genai';
+import { FunctionCallingConfigMode, GoogleGenAI } from '@google/genai';
+import {
+  ALL_ADMIN_AGENT_FUNCTION_DECLARATIONS,
+  SUB_AGENT_PROFILES,
+  getDeclarationsForSubAgents,
+  routeAdminPromptToSubAgents,
+} from './adminSubAgents.js';
 
 const GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const DEFAULT_PROJECT_ID = 'gen-lang-client-0957663697';
@@ -12,167 +18,9 @@ let cachedCerts = { certs: null, expiresAt: 0 };
 const verifiedTokenCache = new Map();
 const VERIFIED_CACHE_TTL_MS = 30_000;
 
-export const ADMIN_AGENT_FUNCTION_DECLARATIONS = [
-  {
-    name: 'search_products',
-    description:
-      'Fuzzy search H.M TRADERS bilingual catalog (English, Roman Urdu, Urdu script, SKU/code). Returns exact product IDs, stockQty, trackQuantity, salePrice, purchasePrice, and defaultSaleDiscount (max 15).',
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        query: { type: Type.STRING, description: 'Product name, SKU/code, or Urdu name.' },
-        brand: { type: Type.STRING, description: 'Optional brand filter (e.g., PIPELAR, SONEX, ASI).' },
-        inStockOnly: { type: Type.BOOLEAN, description: 'Set true to return only available stock items.' },
-      },
-      required: ['query'],
-    },
-  },
-  {
-    name: 'search_customers',
-    description:
-      'Search customer accounts by name, phone number, city, or accountNo. Returns exact id, phone, udhaar balance in PKR, and lastInvoiceDate (max 15).',
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        query: { type: Type.STRING, description: 'Customer name, phone digits, account number, or blank for top udhaar.' },
-      },
-      required: ['query'],
-    },
-  },
-  {
-    name: 'get_pnl_summary',
-    description:
-      'Compute exact PKR Profit & Loss summary for a date range: Total Sales, Sales Returns, COGS, Gross Profit, Gross Margin %, Expenses, Net Profit, and Cash vs Credit split.',
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        fromDate: { type: Type.STRING, description: 'Start date YYYY-MM-DD (defaults to 1st of current month).' },
-        toDate: { type: Type.STRING, description: 'End date YYYY-MM-DD (defaults to today).' },
-      },
-    },
-  },
-  {
-    name: 'get_udhaar_aging',
-    description:
-      'Compute FIFO overdue customer receivables aging across 30 / 60 / 90+ day buckets sorted by highest overdue exposure.',
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        minDaysOverdue: { type: Type.NUMBER, description: 'Minimum days overdue filter (default 1).' },
-      },
-    },
-  },
-  {
-    name: 'get_pdc_cash_forecast',
-    description:
-      'Forecast upcoming Pending post-dated cheques (PDCs) and expected cash inflow/outflow in PKR.',
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        daysAhead: { type: Type.NUMBER, description: 'Days ahead to include (default 30).' },
-      },
-    },
-  },
-  {
-    name: 'get_brand_profitability',
-    description:
-      'Compute brand-wise net revenue, COGS, gross profit, gross margin %, and unit volume (PIPELAR, SONEX, ASI, HM, SHAN, IFAN, CAPITAL CERAMICS, etc.).',
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        fromDate: { type: Type.STRING, description: 'Optional start date YYYY-MM-DD.' },
-        toDate: { type: Type.STRING, description: 'Optional end date YYYY-MM-DD.' },
-      },
-    },
-  },
-  {
-    name: 'get_dead_slow_stock',
-    description:
-      'Find unsold/slow-moving tracked products (trackQuantity != false and stockQty > 0) with exact blocked capital value in PKR.',
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        daysUnsold: { type: Type.NUMBER, description: 'Minimum days without sale (default 60).' },
-      },
-    },
-  },
-  {
-    name: 'audit_staff_entries',
-    description:
-      'Audit office/shop/market entries: list pending approvals, excess discounts above defaultSaleDiscount, and zero-rate or negative-margin bills.',
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        fromDate: { type: Type.STRING, description: 'Optional start date YYYY-MM-DD.' },
-        toDate: { type: Type.STRING, description: 'Optional end date YYYY-MM-DD.' },
-      },
-    },
-  },
-  {
-    name: 'propose_sales_invoice',
-    description:
-      'Display an interactive Sales Invoice Confirmation Card for Admin approval. NEVER saves silently. Always call search_products (and search_customers when a customer is named) first to get exact productId, salePrice, and customerId. No GST/FBR tax.',
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        customerId: { type: Type.STRING, description: 'Exact customer ID from search_customers, or "walk-in".' },
-        customerName: { type: Type.STRING, description: 'Customer or walk-in buyer name.' },
-        customerPhone: { type: Type.STRING, description: 'Optional Pakistani phone number for WhatsApp.' },
-        date: { type: Type.STRING, description: 'Optional invoice date YYYY-MM-DD.' },
-        termsDays: { type: Type.NUMBER, description: 'Optional credit term days (default 0 for walk-in).' },
-        notes: { type: Type.STRING, description: 'Optional invoice notes.' },
-        items: {
-          type: Type.ARRAY,
-          description: 'Invoice line items.',
-          items: {
-            type: Type.OBJECT,
-            properties: {
-              productId: { type: Type.STRING, description: 'Exact product ID from search_products.' },
-              productName: { type: Type.STRING, description: 'Product name for reference.' },
-              quantity: { type: Type.NUMBER, description: 'Positive quantity to bill.' },
-              rate: { type: Type.NUMBER, description: 'Optional override unit rate (uses catalog salePrice if omitted).' },
-              discountPercent: { type: Type.NUMBER, description: 'Optional discount %.' },
-            },
-            required: ['productId', 'quantity'],
-          },
-        },
-      },
-      required: ['customerName', 'items'],
-    },
-  },
-  {
-    name: 'propose_approve_staff_entry',
-    description:
-      'Display a Confirmation Card allowing Admin to approve a pending staff entry. NEVER approves silently. Call audit_staff_entries first to get exact collection and recordId.',
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        collection: {
-          type: Type.STRING,
-          description:
-            'Exact collection key: invoices, purchases, payments, salesReturns, expenses, cheques, parties, or products.',
-        },
-        recordId: { type: Type.STRING, description: 'Exact record ID or refNo of the pending entry.' },
-      },
-      required: ['collection', 'recordId'],
-    },
-  },
-  {
-    name: 'propose_adjust_stock',
-    description:
-      'Display a Confirmation Card showing current qty, delta, new qty, and reason before Admin approves a stock adjustment. NEVER mutates stock silently.',
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        productId: { type: Type.STRING, description: 'Exact product ID from search_products.' },
-        deltaQty: { type: Type.NUMBER, description: 'Relative stock change (e.g., +10 or -5).' },
-        newStockQty: { type: Type.NUMBER, description: 'Target absolute stock qty (alternative to deltaQty).' },
-        reason: { type: Type.STRING, description: 'Clear operational reason for the adjustment.' },
-      },
-      required: ['productId', 'reason'],
-    },
-  },
-];
+// Re-export full union of declarations for backwards compatibility with existing tests
+export const ADMIN_AGENT_FUNCTION_DECLARATIONS = ALL_ADMIN_AGENT_FUNCTION_DECLARATIONS;
+export { routeAdminPromptToSubAgents, getDeclarationsForSubAgents, SUB_AGENT_PROFILES };
 
 function createHttpError(message, status = 500) {
   const err = new Error(message);
@@ -234,8 +82,7 @@ async function fetchGoogleSecureTokenCerts() {
 
 /**
  * Verifies a Firebase ID token RS256 signature + claims AND confirms active Admin role
- * in Firestore `/users/{uid}` using the caller's own verified Bearer token.
- * Zero extra dependencies (uses built-in node:crypto + global fetch).
+ * in Firestore `/users/{uid}` on the exact named database ID.
  */
 export async function verifyFirebaseAdminRequest(request) {
   const idToken = parseBearerToken(request);
@@ -347,27 +194,30 @@ export async function verifyFirebaseAdminRequest(request) {
 export function buildAdminAgentSystemInstruction({
   todayIso = new Date().toISOString().slice(0, 10),
   companyName = 'H.M TRADERS',
+  activeSubAgents = ['accounts_cfo_agent', 'field_team_ops_agent'],
 } = {}) {
+  const activeLabels = (Array.isArray(activeSubAgents) ? activeSubAgents : [])
+    .map((id) => SUB_AGENT_PROFILES[id]?.label || id)
+    .join(' + ');
+
   return [
-    `You are the Agentic CFO & Operations Buddy for ${companyName} (Deals In Asli Shahbaz Industry), a wholesale sanitary, pipes, conduits & fittings distributor in Gujranwala, Pakistan.`,
+    `You are the Multi-Agent Orchestrator for ${companyName} (Deals In Asli Shahbaz Industry), a wholesale sanitary, pipes, conduits & fittings distributor in Gujranwala, Pakistan.`,
+    `Active specialist sub-agent(s) for this turn: ${activeLabels || 'Accounts & CFO'}.`,
     `Today's date (PKT): ${todayIso}.`,
     'SECURITY & SCOPE:',
-    '- You are strictly Admin-only. You may analyze profit, margins, COGS, purchase costs, udhaar aging, PDC cheques, dead/slow stock, and staff audits.',
-    '- HARD PROHIBITION: You have NO delete/remove/wipe tools and cannot delete any record. Refuse deletion requests politely and explain that deletion must be done manually by Admin in the UI.',
+    '- Strictly Admin-only. Full read coverage across inventory, billing, purchases, accounts, Roznamcha cash book, PDC cheques, field visits, team chat, bill photos, order slips, and staff audits.',
+    '- HARD PROHIBITION: You have NO delete/remove/wipe tools and cannot delete, clear, or wipe any record. Refuse deletion requests politely and explain deletion must be done manually by Admin in the UI.',
     'LANGUAGE RULE:',
-    '- Automatically reply in the exact language/script of the Admin’s latest message: Urdu script (اردو), Roman Urdu, or concise business English.',
+    '- Automatically match the Admin’s latest message language/script: Urdu script (اردو), Roman Urdu, or concise business English.',
     'DETERMINISTIC MATH RULE (0% HALLUCINATION):',
     '- NEVER mentally sum bills, estimate margins, invent customer balances, or guess product prices/stock.',
-    '- ALWAYS call the deterministic read/accounting tools (search_products, search_customers, get_pnl_summary, get_udhaar_aging, get_pdc_cash_forecast, get_brand_profitability, get_dead_slow_stock, audit_staff_entries) and quote the exact PKR figures returned (e.g., Rs. 125,000).',
+    '- ALWAYS call the deterministic read/accounting tools and quote exact PKR figures returned (e.g., Rs. 125,000).',
     'APPROVAL-GATED WRITE PROTOCOL & ZERO FAKE-SAVE GUARDRAIL:',
-    '- Before calling propose_sales_invoice, ALWAYS call search_products (and search_customers if a customer name or phone is given) to obtain exact productId, salePrice, and customerId.',
-    '- Only ask Admin for a unit rate if the product salePrice is 0 or missing.',
-    '- Invoices NEVER include GST/FBR sales tax fields.',
-    '- Before calling propose_approve_staff_entry, call audit_staff_entries to get exact collection and recordId.',
-    '- Before calling propose_adjust_stock, call search_products to get exact productId and current stockQty.',
-    '- CRITICAL ZERO FAKE-SAVE RULE: NEVER claim an invoice, stock adjustment, or staff approval was saved, updated, or approved in the database unless a write tool explicitly executed after Admin confirmation and returned { ok: true, id }. Calling propose_* ONLY displays a confirmation card in the UI — explicitly tell the Admin to review the confirmation card and click "Approve & Save" / "Approve".',
+    '- For mutations, use ONLY the propose_* tools. Before propose_sales_invoice / propose_purchase_stock_in / propose_update_product / propose_adjust_stock, fetch exact IDs first via search_products / search_customers.',
+    '- Invoices and returns NEVER include GST/FBR sales tax fields.',
+    '- CRITICAL ZERO FAKE-SAVE RULE: NEVER claim an invoice, return, purchase, product, bulk price update, expense, payment, cheque, team chat message, stock adjustment, or staff approval was saved/sent/approved unless a write tool explicitly executed after Admin confirmation and returned { ok: true, id }. Calling propose_* ONLY displays a confirmation card in the UI — explicitly tell the Admin to review the confirmation card and click "Approve & Save".',
     'RESPONSE STYLE:',
-    '- Keep answers sharp, scannable, and executive-ready with bullet points for numbers, overdue parties, or flagged staff entries.',
+    '- Concise, scannable, executive-ready bullets with exact PKR figures.',
   ].join('\n');
 }
 
@@ -417,6 +267,9 @@ export async function runAdminAgentStep(body) {
     );
   }
 
+  const activeSubAgents = routeAdminPromptToSubAgents(contents);
+  const focusedDeclarations = getDeclarationsForSubAgents(activeSubAgents);
+
   const ai = new GoogleGenAI({
     apiKey,
     httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
@@ -425,12 +278,13 @@ export async function runAdminAgentStep(body) {
   const systemInstruction = buildAdminAgentSystemInstruction({
     todayIso: typeof meta?.todayIso === 'string' ? meta.todayIso.slice(0, 10) : undefined,
     companyName: typeof meta?.companyName === 'string' ? meta.companyName.slice(0, 80) : undefined,
+    activeSubAgents,
   });
 
   const config = {
     systemInstruction,
     temperature: 0.15,
-    tools: [{ functionDeclarations: ADMIN_AGENT_FUNCTION_DECLARATIONS }],
+    tools: [{ functionDeclarations: focusedDeclarations }],
   };
   if (forceTextOnly === true) {
     config.toolConfig = {
@@ -470,6 +324,7 @@ export async function runAdminAgentStep(body) {
     replyText,
     toolCalls,
     modelContent,
+    activeSubAgents,
   };
 }
 

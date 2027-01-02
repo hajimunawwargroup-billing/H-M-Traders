@@ -11,6 +11,7 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import type {
+  AdminSubAgentId,
   AgentLogEntry,
   AgentProposalKind,
   AgentProposalOutcome,
@@ -19,8 +20,27 @@ import type {
 const VALID_KINDS = new Set<AgentProposalKind>([
   'none',
   'sales_invoice',
-  'approve_staff_entry',
+  'sales_return',
+  'purchase_stock_in',
+  'add_product',
+  'update_product',
+  'bulk_price_update',
+  'toggle_track_quantity',
   'adjust_stock',
+  'add_party',
+  'record_payment_or_receipt',
+  'add_shop_expense',
+  'manage_pdc_cheque',
+  'send_team_chat_message',
+  'navigate_to_item',
+  'approve_staff_entry',
+]);
+
+const VALID_SUB_AGENTS = new Set<AdminSubAgentId>([
+  'inventory_agent',
+  'billing_purchases_agent',
+  'accounts_cfo_agent',
+  'field_team_ops_agent',
 ]);
 
 const VALID_OUTCOMES = new Set<AgentProposalOutcome>([
@@ -50,6 +70,11 @@ function mapAgentLogDoc(id: string, d: DocumentData): AgentLogEntry {
     toolNames: Array.isArray(d.toolNames)
       ? d.toolNames.slice(0, 20).map((t) => String(t))
       : [],
+    subAgents: Array.isArray(d.subAgents)
+      ? d.subAgents
+          .filter((s): s is AdminSubAgentId => typeof s === 'string' && VALID_SUB_AGENTS.has(s as AdminSubAgentId))
+          .slice(0, 4)
+      : [],
     stepsJson: String(d.stepsJson ?? '[]'),
     proposalKind:
       typeof d.proposalKind === 'string' && VALID_KINDS.has(d.proposalKind as AgentProposalKind)
@@ -77,6 +102,9 @@ export async function createAgentLogDoc(entry: AgentLogEntry): Promise<void> {
     prompt: (entry.prompt || '(action)').slice(0, 1000),
     stepCount: Math.max(0, Math.min(10, Math.round(entry.stepCount || 0))),
     toolNames: entry.toolNames.slice(0, 20).map((t) => String(t).slice(0, 64)),
+    subAgents: (entry.subAgents ?? [])
+      .filter((s) => VALID_SUB_AGENTS.has(s))
+      .slice(0, 4),
     stepsJson: entry.stepsJson.slice(0, 12_000),
     proposalKind: VALID_KINDS.has(entry.proposalKind) ? entry.proposalKind : 'none',
     proposalOutcome: VALID_OUTCOMES.has(entry.proposalOutcome) ? entry.proposalOutcome : 'none',

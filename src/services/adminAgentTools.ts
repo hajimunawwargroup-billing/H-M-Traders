@@ -1,12 +1,57 @@
 import type {
+  AdminSubAgentId,
   AgentProposalKind,
   AgentToolTraceStep,
   AppState,
   Invoice,
   LineItem,
+  Payment,
   Product,
   UserRole,
 } from '../types/models';
+import {
+  buildAddExpenseProposal,
+  buildAddPartyProposal,
+  buildAddProductProposal,
+  buildBulkPriceUpdateProposal,
+  buildManageChequeProposal,
+  buildNavigateToItemProposal,
+  buildPurchaseStockInProposal,
+  buildRecordPaymentProposal,
+  buildSalesReturnProposal,
+  buildSendTeamChatProposal,
+  buildToggleTrackQuantityProposal,
+  buildUpdateProductProposal,
+  findZeroPriceOrCostProductsTool,
+  getDailyCashBookTool,
+  getFieldVisitsSummaryTool,
+  getPendingSlipsAndBillPhotosTool,
+  getPurchasesSummaryTool,
+  getTeamChatDigestTool,
+  searchInvoicesAndReturnsTool,
+  type AddExpenseProposalData,
+  type AddPartyProposalData,
+  type AddProductProposalData,
+  type AdminAgentContextData,
+  type BulkPriceUpdateProposalData,
+  type ManageChequeProposalData,
+  type NavigateItemProposalData,
+  type PurchaseStockInProposalData,
+  type RecordPaymentProposalData,
+  type SalesReturnProposalData,
+  type SendTeamChatProposalData,
+  type ToggleTrackQtyProposalData,
+  type UpdateProductProposalData,
+} from './adminAgentExtraTools';
+
+export type { AdminAgentContextData };
+
+export const SUB_AGENT_DISPLAY_LABELS: Record<AdminSubAgentId, string> = {
+  inventory_agent: 'Inventory & Pricing',
+  billing_purchases_agent: 'Billing & Purchases',
+  accounts_cfo_agent: 'Accounts & CFO',
+  field_team_ops_agent: 'Field & Team Ops',
+};
 import type { ApprovalCollectionKey, CreateInvoiceInput } from '../store/stateActions';
 import {
   WALK_IN_CUSTOMER_ID,
@@ -43,6 +88,7 @@ export interface ProductSearchMatch {
 export interface CustomerSearchMatch {
   id: string;
   accountNo: string;
+  type?: 'customer' | 'supplier';
   name: string;
   phone: string;
   city: string;
@@ -259,9 +305,44 @@ export type AgentActionProposal =
     }
   | {
       id: string;
-      kind: 'approve_staff_entry';
+      kind: 'sales_return';
       status: 'pending' | 'executed' | 'rejected' | 'error';
-      data: ApproveStaffEntryProposalData;
+      data: SalesReturnProposalData;
+      errorMessage?: string;
+    }
+  | {
+      id: string;
+      kind: 'purchase_stock_in';
+      status: 'pending' | 'executed' | 'rejected' | 'error';
+      data: PurchaseStockInProposalData;
+      errorMessage?: string;
+    }
+  | {
+      id: string;
+      kind: 'add_product';
+      status: 'pending' | 'executed' | 'rejected' | 'error';
+      data: AddProductProposalData;
+      errorMessage?: string;
+    }
+  | {
+      id: string;
+      kind: 'update_product';
+      status: 'pending' | 'executed' | 'rejected' | 'error';
+      data: UpdateProductProposalData;
+      errorMessage?: string;
+    }
+  | {
+      id: string;
+      kind: 'bulk_price_update';
+      status: 'pending' | 'executed' | 'rejected' | 'error';
+      data: BulkPriceUpdateProposalData;
+      errorMessage?: string;
+    }
+  | {
+      id: string;
+      kind: 'toggle_track_quantity';
+      status: 'pending' | 'executed' | 'rejected' | 'error';
+      data: ToggleTrackQtyProposalData;
       errorMessage?: string;
     }
   | {
@@ -269,6 +350,56 @@ export type AgentActionProposal =
       kind: 'adjust_stock';
       status: 'pending' | 'executed' | 'rejected' | 'error';
       data: AdjustStockProposalData;
+      errorMessage?: string;
+    }
+  | {
+      id: string;
+      kind: 'add_party';
+      status: 'pending' | 'executed' | 'rejected' | 'error';
+      data: AddPartyProposalData;
+      errorMessage?: string;
+    }
+  | {
+      id: string;
+      kind: 'record_payment_or_receipt';
+      status: 'pending' | 'executed' | 'rejected' | 'error';
+      data: RecordPaymentProposalData;
+      savedPayment?: Payment;
+      errorMessage?: string;
+    }
+  | {
+      id: string;
+      kind: 'add_shop_expense';
+      status: 'pending' | 'executed' | 'rejected' | 'error';
+      data: AddExpenseProposalData;
+      errorMessage?: string;
+    }
+  | {
+      id: string;
+      kind: 'manage_pdc_cheque';
+      status: 'pending' | 'executed' | 'rejected' | 'error';
+      data: ManageChequeProposalData;
+      errorMessage?: string;
+    }
+  | {
+      id: string;
+      kind: 'send_team_chat_message';
+      status: 'pending' | 'executed' | 'rejected' | 'error';
+      data: SendTeamChatProposalData;
+      errorMessage?: string;
+    }
+  | {
+      id: string;
+      kind: 'navigate_to_item';
+      status: 'pending' | 'executed' | 'rejected' | 'error';
+      data: NavigateItemProposalData;
+      errorMessage?: string;
+    }
+  | {
+      id: string;
+      kind: 'approve_staff_entry';
+      status: 'pending' | 'executed' | 'rejected' | 'error';
+      data: ApproveStaffEntryProposalData;
       errorMessage?: string;
     };
 
@@ -423,12 +554,14 @@ export function searchProductsTool(
  */
 export function searchCustomersTool(
   state: AppState,
-  args: { query?: string },
+  args: { query?: string; partyType?: 'customer' | 'supplier' | 'all' },
 ): CustomerSearchMatch[] {
   const queryText = String(args.query ?? '').trim();
   const queryNorm = normalizeText(queryText);
   const queryDigits = normalizeDigits(queryText);
   const queryTokens = queryNorm ? queryNorm.split(' ').filter(Boolean) : [];
+  const partyType =
+    args.partyType === 'supplier' || args.partyType === 'all' ? args.partyType : 'customer';
 
   const lastInvByCustomer = new Map<string, string>();
   for (const inv of state.invoices) {
@@ -439,7 +572,10 @@ export function searchCustomersTool(
     }
   }
 
-  const customers = state.parties.filter((p) => p.type === 'customer');
+  const customers =
+    partyType === 'all'
+      ? state.parties
+      : state.parties.filter((p) => p.type === partyType);
   const scored: Array<{ row: CustomerSearchMatch; score: number }> = [];
 
   for (const party of customers) {
@@ -484,7 +620,7 @@ export function searchCustomersTool(
       }
 
       if (score === 0 && queryText.length >= 3) {
-        const fuzzy = fuzzyMatchParty(queryText, [party], 'customer');
+        const fuzzy = fuzzyMatchParty(queryText, [party], party.type);
         if (fuzzy.score >= 35) score = fuzzy.score;
       }
     }
@@ -495,6 +631,7 @@ export function searchCustomersTool(
         row: {
           id: party.id,
           accountNo: party.accountNo,
+          type: party.type,
           name: party.name,
           phone: party.phone,
           city: party.city,
@@ -1571,23 +1708,37 @@ export function getProposalKindFromProposals(
   return proposals.length > 0 ? proposals[proposals.length - 1].kind : 'none';
 }
 
+function isContextData(value: AppState | AdminAgentContextData): value is AdminAgentContextData {
+  return typeof value === 'object' && value !== null && 'state' in value;
+}
+
 /**
  * Dispatcher executing ONLY allowed deterministic read tools & approval-gated proposal tools.
- * HARD PROHIBITION: Zero delete/remove/wipe tools exist or are permitted.
+ * Accepts either raw `AppState` (legacy callers/tests) or full `AdminAgentContextData`.
+ * HARD PROHIBITION: Zero delete/remove/clear/wipe tools exist or are permitted.
  */
 export function executeAdminAgentTool(
-  state: AppState,
+  stateOrCtx: AppState | AdminAgentContextData,
   toolName: string,
   rawArgs: Record<string, unknown> | undefined,
   todayIso = getTodayIso(),
 ): ToolExecutionOutcome {
+  const ctx: AdminAgentContextData = isContextData(stateOrCtx)
+    ? stateOrCtx
+    : { state: stateOrCtx };
+  const state = ctx.state;
   const args = rawArgs && typeof rawArgs === 'object' ? rawArgs : {};
   const lowerName = toolName.toLowerCase();
-  if (lowerName.includes('delete') || lowerName.includes('remove') || lowerName.includes('wipe')) {
+  if (
+    lowerName.includes('delete') ||
+    lowerName.includes('remove') ||
+    lowerName.includes('clear') ||
+    lowerName.includes('wipe')
+  ) {
     return {
       observation: {
         ok: false,
-        error: 'Security prohibition: AI Agent has zero delete/remove/wipe capabilities.',
+        error: 'Security prohibition: AI Agent has zero delete/remove/clear/wipe capabilities.',
       },
       resultSummary: `Blocked prohibited tool: ${toolName}`,
     };
@@ -1605,13 +1756,91 @@ export function executeAdminAgentTool(
         resultSummary: `Found ${results.length} products`,
       };
     }
+    case 'find_zero_price_or_cost_products': {
+      const res = findZeroPriceOrCostProductsTool(state, {
+        brand: typeof args.brand === 'string' ? args.brand : undefined,
+        limit: args.limit !== undefined ? Number(args.limit) : undefined,
+      });
+      return {
+        observation: { ok: true, ...res },
+        resultSummary: `${res.totalFlaggedCount} zero-price/cost items (${res.zeroSalePriceCount} sale=0, ${res.zeroCostPriceCount} cost=0)`,
+      };
+    }
     case 'search_customers': {
+      const rawPt = String(args.partyType ?? 'customer').trim().toLowerCase();
+      const partyType: 'customer' | 'supplier' | 'all' =
+        rawPt === 'supplier' || rawPt === 'all' ? rawPt : 'customer';
       const results = searchCustomersTool(state, {
         query: typeof args.query === 'string' ? args.query : '',
+        partyType,
       });
       return {
         observation: { ok: true, count: results.length, customers: results },
-        resultSummary: `Found ${results.length} customers`,
+        resultSummary: `Found ${results.length} ${partyType === 'all' ? 'parties' : `${partyType}s`}`,
+      };
+    }
+    case 'search_invoices_and_returns': {
+      const res = searchInvoicesAndReturnsTool(state, {
+        query: typeof args.query === 'string' ? args.query : undefined,
+        fromDate: typeof args.fromDate === 'string' ? args.fromDate : undefined,
+        toDate: typeof args.toDate === 'string' ? args.toDate : undefined,
+      });
+      return {
+        observation: { ok: true, ...res },
+        resultSummary: `${res.invoiceCount} invoices (Rs. ${res.invoicesTotalPkr}), ${res.returnCount} returns`,
+      };
+    }
+    case 'get_purchases_summary': {
+      const res = getPurchasesSummaryTool(state, {
+        fromDate: typeof args.fromDate === 'string' ? args.fromDate : undefined,
+        toDate: typeof args.toDate === 'string' ? args.toDate : undefined,
+      });
+      return {
+        observation: { ok: true, ...res },
+        resultSummary: `${res.purchaseCount} purchases: Rs. ${res.totalPurchasesPkr}`,
+      };
+    }
+    case 'get_daily_cash_book': {
+      const res = getDailyCashBookTool(
+        state,
+        { date: typeof args.date === 'string' ? args.date : undefined },
+        todayIso,
+      );
+      return {
+        observation: { ok: true, ...res },
+        resultSummary: `Roznamcha ${res.date}: NetSales Rs. ${res.netSalesAfterReturns}, Closing Cash Rs. ${res.closingCashInHand}`,
+      };
+    }
+    case 'get_field_visits_summary': {
+      const res = getFieldVisitsSummaryTool(
+        ctx,
+        {
+          staffName: typeof args.staffName === 'string' ? args.staffName : undefined,
+          city: typeof args.city === 'string' ? args.city : undefined,
+          days: args.days !== undefined ? Number(args.days) : undefined,
+        },
+        todayIso,
+      );
+      return {
+        observation: { ok: true, ...res },
+        resultSummary: `${res.totalVisits} visits across ${res.latestLocations.length} staff`,
+      };
+    }
+    case 'get_team_chat_digest': {
+      const res = getTeamChatDigestTool(ctx, {
+        staffName: typeof args.staffName === 'string' ? args.staffName : undefined,
+        role: typeof args.role === 'string' ? args.role : undefined,
+      });
+      return {
+        observation: { ok: true, ...res },
+        resultSummary: `${res.threadCount} threads, ${res.totalUnreadForAdmin} unread`,
+      };
+    }
+    case 'get_pending_slips_and_bill_photos': {
+      const res = getPendingSlipsAndBillPhotosTool(ctx);
+      return {
+        observation: { ok: true, ...res },
+        resultSummary: `${res.pendingOrderSlipsCount} pending slips, ${res.pendingBillPhotosCount} pending bill photos`,
       };
     }
     case 'get_pnl_summary': {
@@ -1684,12 +1913,36 @@ export function executeAdminAgentTool(
         resultSummary: `${result.pendingCount} pending, ${result.excessDiscountFlags.length} disc flags, ${result.zeroRateOrNegativeMarginFlags.length} rate/margin flags`,
       };
     }
-    case 'propose_sales_invoice':
-      return buildSalesInvoiceProposal(state, args, todayIso);
-    case 'propose_approve_staff_entry':
-      return buildApproveStaffEntryProposal(state, args);
+    case 'propose_add_product':
+      return buildAddProductProposal(args);
+    case 'propose_update_product':
+      return buildUpdateProductProposal(state, args);
+    case 'propose_bulk_price_update':
+      return buildBulkPriceUpdateProposal(state, args);
+    case 'propose_toggle_track_quantity':
+      return buildToggleTrackQuantityProposal(state, args);
     case 'propose_adjust_stock':
       return buildAdjustStockProposal(state, args);
+    case 'propose_sales_invoice':
+      return buildSalesInvoiceProposal(state, args, todayIso);
+    case 'propose_sales_return':
+      return buildSalesReturnProposal(state, args, todayIso);
+    case 'propose_purchase_stock_in':
+      return buildPurchaseStockInProposal(state, args, todayIso);
+    case 'propose_add_party':
+      return buildAddPartyProposal(args);
+    case 'propose_record_payment_or_receipt':
+      return buildRecordPaymentProposal(state, args, todayIso);
+    case 'propose_add_shop_expense':
+      return buildAddExpenseProposal(args, todayIso);
+    case 'propose_manage_pdc_cheque':
+      return buildManageChequeProposal(state, args, todayIso);
+    case 'propose_send_team_chat_message':
+      return buildSendTeamChatProposal(ctx, args);
+    case 'propose_approve_staff_entry':
+      return buildApproveStaffEntryProposal(state, args);
+    case 'propose_navigate_to_item':
+      return buildNavigateToItemProposal(args);
     default:
       return {
         observation: { ok: false, error: `Unknown tool "${toolName}".` },

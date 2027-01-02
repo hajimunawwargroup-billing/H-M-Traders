@@ -703,7 +703,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'uid', 'adminName', 'workspaceId', 'prompt', 'stepCount', 'toolNames',
-          'stepsJson', 'proposalKind', 'proposalOutcome', 'replyPreview',
+          'subAgents', 'stepsJson', 'proposalKind', 'proposalOutcome', 'replyPreview',
           'createdAtIso', 'createdAt'
         ])
         && isValidId(data.uid)
@@ -712,8 +712,26 @@ service cloud.firestore {
         && isNonEmptyStr(data.prompt, 1000)
         && data.stepCount is int && data.stepCount >= 0 && data.stepCount <= 10
         && data.toolNames is list && data.toolNames.size() <= 20
+        && (!('subAgents' in data) || (data.subAgents is list && data.subAgents.size() <= 4))
         && isStr(data.stepsJson, 12000)
-        && data.proposalKind in ['none', 'sales_invoice', 'approve_staff_entry', 'adjust_stock']
+        && data.proposalKind in [
+          'none',
+          'sales_invoice',
+          'sales_return',
+          'purchase_stock_in',
+          'add_product',
+          'update_product',
+          'bulk_price_update',
+          'toggle_track_quantity',
+          'adjust_stock',
+          'add_party',
+          'record_payment_or_receipt',
+          'add_shop_expense',
+          'manage_pdc_cheque',
+          'send_team_chat_message',
+          'navigate_to_item',
+          'approve_staff_entry'
+        ]
         && data.proposalOutcome in ['none', 'proposed', 'executed', 'rejected', 'error']
         && isStr(data.replyPreview, 1000)
         && isNonEmptyStr(data.createdAtIso, 40)

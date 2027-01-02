@@ -15,7 +15,7 @@
 - **`market`:** Field sales (`invoices`, `parties`, `expenses`, `payments`, `cheques`, `fieldVisits` GPS/manual check-ins, `billPhotoSubmissions`, `staffMessages` own thread); `canCreatePurchase`/`canCreateProduct`/`canRecordReturn` = `false`; zero delete.
 
 ## Active Firestore Collections
-- **Top-level:** `users/{uid}`, `workspaces/{wsId}`, `agent_logs/{logId}` (Admin-only immutable audit trail; `update, delete: if false`)
+- **Top-level:** `users/{uid}`, `workspaces/{wsId}`, `agent_logs/{logId}` (Admin-only immutable audit trail; tracks `subAgents` + 16 `proposalKind` values; `update, delete: if false`)
 - **Core 8 operational:** `invoices`, `purchases`, `payments`, `salesReturns`, `expenses`, `cheques`, `parties`, `products`
 - **Admin + CEO cost isolation:** `productCosts/{productId}`
 - **Field Ops & Directives:** `fieldVisits`, `staffMessages`, `ceoDirectives`, `billPhotoSubmissions`, `orderSlips` (`market`/`office`/`admin` create, Admin HITL side-by-side AI review & invoice gen, `delete: if false`)
@@ -29,9 +29,9 @@
 - **Tooling:** Windows PowerShell 5.1 (no `&&`/`||`; prepend `C:\Program Files\nodejs`, use `.cmd` wrappers); `.vscode/` is gitignored.
 
 ## Latest Verified Baseline
-- **Branch / Latest Release:** `feat/admin-agentic-cfo-buddy` (merging into `main`; `firestore.rules` covering `agent_logs` & `orderSlips` deploying to `gen-lang-client-0957663697`)
-- **QA Gate (`qa-gate.ps1`):** `firestore.rules` ESLint `0` errors · `tsc --noEmit` `0` errors · **`132/132`** tests passing (`22` test files) · Vite + PWA build `PASS`
-- **Bundle Sizes:** `index-CGtsGhW0.js` = **`705.0 KB`** (`0.69 MB`) · lazy `AiAssistantDrawer` = **`59.5 KB`** (Admin-only) · lazy `OrderSlipsView` = **`31.5 KB`** · `sw.js` present (`35` precache entries)
+- **Branch / Latest Release:** `main` (Multi-Agent Orchestrator + 4 Specialist Sub-Agents: `inventory_agent`, `billing_purchases_agent`, `accounts_cfo_agent`, `field_team_ops_agent`; `subAgents` + 16 `proposalKind` values in `agent_logs`; `firestore.rules` deployed to `gen-lang-client-0957663697`)
+- **QA Gate (`qa-gate.ps1`):** `firestore.rules` ESLint `0` errors · `tsc --noEmit` `0` errors · **`136/136`** tests passing (`22` test files) · Vite + PWA build `PASS`
+- **Bundle Sizes:** `index-BilZhXL3.js` = **`709.1 KB`** (`0.69 MB`) · lazy `AiAssistantDrawer` = **`95.4 KB`** (Admin-only) · lazy `OrderSlipsView` = **`31.5 KB`** · `sw.js` present (`dist/index.html + dist/sw.js`)
 - **Open Backlog (`project-tasks/hm-traders-tasklist.md`):** `0` open (`9` completed)
 
 ## Existing Skills & Scripts

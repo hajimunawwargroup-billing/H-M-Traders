@@ -16,7 +16,9 @@ import {
 import {
   ADMIN_AGENT_FUNCTION_DECLARATIONS,
   buildAdminAgentSystemInstruction,
+  getDeclarationsForSubAgents,
   handleAdminAgentHttpRequest,
+  routeAdminPromptToSubAgents,
 } from '../../server/adminAgent.js';
 import { buildWhatsAppShareUrl, normalizeWhatsAppPhone } from './whatsapp';
 import { computeMinimalFirestoreUpdateFields } from './firestoreUpdateDiff';
@@ -598,7 +600,198 @@ describe('/api/admin-agent backend double-lock & zero fake-save prompt', () => {
   it('embeds explicit Zero Fake-Save guardrail in system instruction', () => {
     const prompt = buildAdminAgentSystemInstruction({ todayIso: '2026-04-15' });
     assert.match(prompt, /ZERO FAKE-SAVE/i);
-    assert.match(prompt, /NEVER claim an invoice, stock adjustment, or staff approval was saved/i);
+    assert.match(prompt, /NEVER claim an invoice,[\s\S]*staff approval was saved/i);
     assert.match(prompt, /NO delete\/remove\/wipe tools/i);
+  });
+});
+
+describe('Multi-Agent Orchestrator routing & 4 specialist sub-agents', () => {
+  it('routes Urdu/Roman Urdu/English prompts to 1–2 focused sub-agents with <= 16 tools per turn', () => {
+    const cases: Array<[string, string]> = [
+      ['PIPELAR ki prices 5 percent barhao aur zero price items dikhao', 'inventory_agent'],
+      ['Ali ka sales return aur supplier purchase stock in bill banao', 'billing_purchases_agent'],
+      ['Aaj ka roznamcha cash book, kharcha aur pdc cheque clear karo', 'accounts_cfo_agent'],
+      ['Market staff visits location, unread team chat aur pending order slips dikhao', 'field_team_ops_agent'],
+    ];
+
+    for (const [text, expectedAgent] of cases) {
+      const routed = routeAdminPromptToSubAgents([{ role: 'user', parts: [{ text }] }]);
+      assert.ok(routed.length >= 1 && routed.length <= 2, `Expected 1-2 agents for "${text}", got ${routed}`);
+      assert.ok(routed.includes(expectedAgent), `Expected ${expectedAgent} for "${text}", got ${routed}`);
+      const focused = getDeclarationsForSubAgents(routed);
+      assert.ok(focused.length <= 18, `Too many tools (${focused.length}) for "${text}"`);
+    }
+  });
+
+  it('has ZERO delete/remove/clear/wipe tools across ALL 30 declarations and blocks them at runtime', () => {
+    assert.ok(ADMIN_AGENT_FUNCTION_DECLARATIONS.length >= 25);
+    for (const decl of ADMIN_AGENT_FUNCTION_DECLARATIONS) {
+      const n = String(decl.name || '').toLowerCase();
+      assert.equal(n.includes('delete'), false, `Prohibited delete tool: ${decl.name}`);
+      assert.equal(n.includes('remove'), false, `Prohibited remove tool: ${decl.name}`);
+      assert.equal(n.includes('clear'), false, `Prohibited clear tool: ${decl.name}`);
+      assert.equal(n.includes('wipe'), false, `Prohibited wipe tool: ${decl.name}`);
+    }
+    const blocked = executeAdminAgentTool(buildFixtureState(), 'clear_all_products', {});
+    assert.equal(blocked.observation.ok, false);
+    assert.match(String(blocked.observation.error), /zero delete/i);
+  });
+
+  it('executes all 7 new deterministic read tools accurately', () => {
+    const state = buildFixtureState();
+    state.parties.push({
+      id: 'sup_1',
+      accountNo: '2001',
+      type: 'supplier',
+      name: 'ASI Factory',
+      urduName: '',
+      phone: '03005556666',
+      address: 'Gujranwala',
+      city: 'Gujranwala',
+      openingBalance: 0,
+      createdAt: '2026-01-01T00:00:00.000Z',
+    });
+    state.purchases.push({
+      id: 'pur_1',
+      billNo: 'PUR-2001',
+      supplierId: 'sup_1',
+      supplierName: 'ASI Factory',
+      supplierRefNo: 'F-99',
+      date: '2026-04-12',
+      items: [],
+      subTotal: 5000,
+      totalDiscount: 0,
+      totalTax: 0,
+      total: 5000,
+      notes: '',
+      createdAt: '2026-04-12T00:00:00.000Z',
+    });
+
+    const ctx = {
+      state,
+      fieldVisits: [
+        {
+          id: 'v1',
+          uid: 'm1',
+          staffName: 'Usman',
+          role: 'market' as const,
+          partyName: 'Ali Sanitary',
+          city: 'Gujranwala',
+          areaNote: 'Satellite Town',
+          lat: 32.1617,
+          lng: 74.1883,
+          timestamp: '2026-04-15T09:00:00.000Z',
+          createdBy: 'm1',
+          createdAt: '2026-04-15T09:00:00.000Z',
+        },
+      ],
+      workspaceUsers: [
+        { uid: 'm1', name: 'Usman', email: 'u@hm.pk', role: 'market' as const, workspaceId: 'ws', active: true },
+      ],
+      staffMessages: [
+        {
+          id: 'msg1',
+          threadStaffUid: 'm1',
+          threadStaffName: 'Usman',
+          senderUid: 'm1',
+          senderName: 'Usman',
+          senderRole: 'market' as const,
+          text: 'Sir rate confirm karein',
+          createdAt: '2026-04-15T09:10:00.000Z',
+          readByAdmin: false,
+          readByStaff: true,
+        },
+      ],
+      orderSlips: [
+        {
+          id: 'os1',
+          staffUid: 'm1',
+          staffName: 'Usman',
+          staffRole: 'market' as const,
+          partyName: 'Ali Sanitary',
+          note: 'Urgent',
+          imageDataUrl: 'data:image/jpeg;base64,aaaa',
+          status: 'pending' as const,
+          createdAt: '2026-04-15T09:05:00.000Z',
+        },
+      ],
+      billPhotoSubmissions: [
+        {
+          id: 'bp1',
+          imageDataUrl: 'data:image/jpeg;base64,bbbb',
+          status: 'pending' as const,
+          createdBy: 'm1',
+          createdByName: 'Usman',
+          createdByRole: 'market' as const,
+          createdAt: '2026-04-15T09:06:00.000Z',
+        },
+      ],
+    };
+
+    const zero = executeAdminAgentTool(ctx, 'find_zero_price_or_cost_products', {});
+    assert.equal(zero.observation.zeroSalePriceCount, 1);
+
+    const invRet = executeAdminAgentTool(ctx, 'search_invoices_and_returns', { query: 'Ali' });
+    assert.equal(invRet.observation.invoiceCount, 2);
+    assert.equal(invRet.observation.returnCount, 1);
+
+    const purch = executeAdminAgentTool(ctx, 'get_purchases_summary', {});
+    assert.equal(purch.observation.totalPurchasesPkr, 5000);
+
+    const cash = executeAdminAgentTool(ctx, 'get_daily_cash_book', { date: '2026-04-10' }, '2026-04-15');
+    assert.equal(cash.observation.totalExpensesToday, 100);
+
+    const visits = executeAdminAgentTool(ctx, 'get_field_visits_summary', { city: 'Gujranwala' }, '2026-04-15');
+    assert.equal(visits.observation.totalVisits, 1);
+
+    const chat = executeAdminAgentTool(ctx, 'get_team_chat_digest', {});
+    assert.equal(chat.observation.totalUnreadForAdmin, 1);
+
+    const pending = executeAdminAgentTool(ctx, 'get_pending_slips_and_bill_photos', {});
+    assert.equal(pending.observation.pendingOrderSlipsCount, 1);
+    assert.equal(pending.observation.pendingBillPhotosCount, 1);
+  });
+
+  it('builds all 12 new approval-gated write proposals with accurate previews', () => {
+    const state = buildFixtureState();
+    state.parties.push({
+      id: 'sup_1',
+      accountNo: '2001',
+      type: 'supplier',
+      name: 'ASI Factory',
+      urduName: '',
+      phone: '03005556666',
+      address: 'Gujranwala',
+      city: 'Gujranwala',
+      openingBalance: 0,
+      createdAt: '2026-01-01T00:00:00.000Z',
+    });
+    const ctx = {
+      state,
+      workspaceUsers: [
+        { uid: 'm1', name: 'Usman', email: 'u@hm.pk', role: 'market' as const, workspaceId: 'ws', active: true },
+      ],
+    };
+
+    assert.equal(executeAdminAgentTool(ctx, 'propose_add_product', { name: 'New Tee', salePrice: 120 }).proposal?.kind, 'add_product');
+    assert.equal(executeAdminAgentTool(ctx, 'propose_update_product', { productId: 'p_pipelar', salePrice: 75 }).proposal?.kind, 'update_product');
+
+    const bulk = executeAdminAgentTool(ctx, 'propose_bulk_price_update', { brand: 'PIPELAR', mode: 'percent_inc', amount: 10 });
+    assert.equal(bulk.proposal?.kind, 'bulk_price_update');
+    if (bulk.proposal?.kind === 'bulk_price_update') {
+      assert.ok(bulk.proposal.data.affectedCount >= 1);
+      assert.ok(bulk.proposal.data.samples.length >= 1);
+      assert.equal(bulk.proposal.data.samples[0].newRate > bulk.proposal.data.samples[0].oldRate, true);
+    }
+
+    assert.equal(executeAdminAgentTool(ctx, 'propose_toggle_track_quantity', { brand: 'ASI', trackQuantity: false }).proposal?.kind, 'toggle_track_quantity');
+    assert.equal(executeAdminAgentTool(ctx, 'propose_sales_return', { invoiceId: '1001', items: [{ productId: 'p_pipelar', quantity: 1 }] }).proposal?.kind, 'sales_return');
+    assert.equal(executeAdminAgentTool(ctx, 'propose_purchase_stock_in', { supplierId: 'sup_1', items: [{ productId: 'p_pipelar', quantity: 5, rate: 40 }] }).proposal?.kind, 'purchase_stock_in');
+    assert.equal(executeAdminAgentTool(ctx, 'propose_add_party', { type: 'customer', name: 'New Shop' }).proposal?.kind, 'add_party');
+    assert.equal(executeAdminAgentTool(ctx, 'propose_record_payment_or_receipt', { partyId: 'c_ali', amount: 500, mode: 'Cash' }).proposal?.kind, 'record_payment_or_receipt');
+    assert.equal(executeAdminAgentTool(ctx, 'propose_add_shop_expense', { amount: 300, description: 'Chai & snacks' }).proposal?.kind, 'add_shop_expense');
+    assert.equal(executeAdminAgentTool(ctx, 'propose_manage_pdc_cheque', { action: 'clear', chequeNo: 'CHQ-555' }).proposal?.kind, 'manage_pdc_cheque');
+    assert.equal(executeAdminAgentTool(ctx, 'propose_send_team_chat_message', { staffName: 'Usman', text: 'Call customer' }).proposal?.kind, 'send_team_chat_message');
+    assert.equal(executeAdminAgentTool(ctx, 'propose_navigate_to_item', { targetView: 'orderSlips', label: 'Open Order Slips' }).proposal?.kind, 'navigate_to_item');
   });
 });

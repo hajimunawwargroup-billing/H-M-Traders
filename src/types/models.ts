@@ -194,11 +194,29 @@ export interface OrderSlipExtractionResult {
   overallQuestions: string[];
 }
 
+export type AdminSubAgentId =
+  | 'inventory_agent'
+  | 'billing_purchases_agent'
+  | 'accounts_cfo_agent'
+  | 'field_team_ops_agent';
+
 export type AgentProposalKind =
   | 'none'
   | 'sales_invoice'
-  | 'approve_staff_entry'
-  | 'adjust_stock';
+  | 'sales_return'
+  | 'purchase_stock_in'
+  | 'add_product'
+  | 'update_product'
+  | 'bulk_price_update'
+  | 'toggle_track_quantity'
+  | 'adjust_stock'
+  | 'add_party'
+  | 'record_payment_or_receipt'
+  | 'add_shop_expense'
+  | 'manage_pdc_cheque'
+  | 'send_team_chat_message'
+  | 'navigate_to_item'
+  | 'approve_staff_entry';
 
 export type AgentProposalOutcome =
   | 'none'
@@ -222,6 +240,7 @@ export interface AgentLogEntry {
   prompt: string;
   stepCount: number;
   toolNames: string[];
+  subAgents?: AdminSubAgentId[];
   stepsJson: string;
   proposalKind: AgentProposalKind;
   proposalOutcome: AgentProposalOutcome;

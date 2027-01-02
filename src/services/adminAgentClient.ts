@@ -1,9 +1,10 @@
-import type { AgentToolTraceStep, AppState } from '../types/models';
+import type { AdminSubAgentId, AgentToolTraceStep, AppState } from '../types/models';
 import { getTodayIso } from '../utils/calculations';
 import {
   buildTraceStep,
   executeAdminAgentTool,
   type AgentActionProposal,
+  type AdminAgentContextData,
 } from './adminAgentTools';
 
 export const MAX_REACT_STEPS = 4;
@@ -45,6 +46,7 @@ interface AdminAgentApiResponse {
   replyText: string;
   toolCalls: ServerToolCall[];
   modelContent: GeminiContent | null;
+  activeSubAgents?: AdminSubAgentId[];
   error?: string;
 }
 
@@ -54,14 +56,16 @@ export interface RunAdminAgentResult {
   traceSteps: AgentToolTraceStep[];
   stepCount: number;
   toolNames: string[];
+  subAgents: AdminSubAgentId[];
 }
 
 export interface RunAdminAgentParams {
   prompt: string;
   history: AgentHistoryTurn[];
   state: AppState;
+  contextData?: Omit<AdminAgentContextData, 'state'>;
   getIdToken: () => Promise<string>;
-  onStepProgress?: (step: number, toolsUsed: string[]) => void;
+  onStepProgress?: (step: number, toolsUsed: string[], subAgents: AdminSubAgentId[]) => void;
   todayIso?: string;
 }
 
@@ -133,6 +137,7 @@ export async function runAdminAgentLoop({
   prompt,
   history,
   state,
+  contextData,
   getIdToken,
   onStepProgress,
   todayIso = getTodayIso(),
@@ -169,18 +174,28 @@ export async function runAdminAgentLoop({
   const proposals: AgentActionProposal[] = [];
   const traceSteps: AgentToolTraceStep[] = [];
   const toolNames: string[] = [];
+  const subAgentSet = new Set<AdminSubAgentId>();
   let replyText = '';
   let stepCount = 0;
 
+  const fullContext: AdminAgentContextData = {
+    state,
+    ...(contextData ?? {}),
+  };
+
   for (let step = 1; step <= MAX_REACT_STEPS; step += 1) {
     stepCount = step;
-    onStepProgress?.(step, toolNames);
+    onStepProgress?.(step, toolNames, Array.from(subAgentSet));
 
     const apiRes = await postAdminAgentStep(idToken, {
       contents,
       meta,
       forceTextOnly: false,
     });
+
+    if (Array.isArray(apiRes.activeSubAgents)) {
+      for (const sa of apiRes.activeSubAgents) subAgentSet.add(sa);
+    }
 
     if (!apiRes.toolCalls || apiRes.toolCalls.length === 0) {
       replyText = apiRes.replyText || '';
@@ -203,7 +218,7 @@ export async function runAdminAgentLoop({
     const responseParts: GeminiPart[] = [];
     for (const tc of apiRes.toolCalls) {
       toolNames.push(tc.name);
-      const outcome = executeAdminAgentTool(state, tc.name, tc.args, todayIso);
+      const outcome = executeAdminAgentTool(fullContext, tc.name, tc.args, todayIso);
       if (outcome.proposal) {
         proposals.push(outcome.proposal);
       }
@@ -249,5 +264,6 @@ export async function runAdminAgentLoop({
     traceSteps,
     stepCount,
     toolNames,
+    subAgents: Array.from(subAgentSet),
   };
 }

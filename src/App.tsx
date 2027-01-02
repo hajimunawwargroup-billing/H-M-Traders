@@ -90,9 +90,12 @@ import {
 } from './utils/orderSlips';
 import {
   buildFieldVisitPayload,
+  buildStaffMessagePayload,
   captureOptionalGpsPosition,
   countUnreadStaffMessages,
 } from './utils/fieldOps';
+import type { AgentActionProposal } from './services/adminAgentTools';
+import type { AgentProposalExecutionResult } from './components/AiAssistantDrawer';
 import {
   restoreFirestoreEnvelopeToCloud,
   restoreLegacyStateToCloud,
@@ -1722,6 +1725,241 @@ export function App() {
     [canUseAdminAgent, showToast],
   );
 
+  const handleNavigateFromAgent = useCallback(
+    (nav: Extract<AgentActionProposal, { kind: 'navigate_to_item' }>['data']) => {
+      if (nav.invoiceId) {
+        const inv = stateRef.current.invoices.find((i) => i.id === nav.invoiceId);
+        if (inv) {
+          handleOpenInvoice(inv);
+          return;
+        }
+      }
+      if (nav.targetView === 'inventory' && nav.lowStockOnly) {
+        setInventoryLowOnly(true);
+        setInventoryLowFilterKey((k) => k + 1);
+        setActiveView('inventory');
+        applyRoute('/inventory');
+        return;
+      }
+      if (nav.targetView === 'accounts' && nav.accountsTab) {
+        setAccountsInitialTab(nav.accountsTab);
+        setAccountsTabKey((k) => k + 1);
+        setActiveView('accounts');
+        applyRoute('/ledger');
+        return;
+      }
+      handleNavigate(nav.targetView);
+    },
+    [handleOpenInvoice, applyRoute, handleNavigate],
+  );
+
+  const handleExecuteAgentProposal = useCallback(
+    async (proposal: AgentActionProposal): Promise<AgentProposalExecutionResult> => {
+      if (!canUseAdminAgent || !currentActor || !activeWorkspaceId) {
+        throw new Error('Only active Admin can execute AI proposals.');
+      }
+
+      switch (proposal.kind) {
+        case 'sales_invoice': {
+          const savedInvoice = await handleAgentCreateInvoice(proposal.data.invoiceInput);
+          return {
+            savedInvoice,
+            summary: `Saved Invoice #${savedInvoice.invoiceNo} for ${savedInvoice.customerName} (${formatCurrency(savedInvoice.total)})`,
+          };
+        }
+        case 'sales_return': {
+          const { state: next, salesReturn } = createSalesReturn(stateRef.current, {
+            ...proposal.data.returnInput,
+            actor: currentActor,
+          });
+          if (cloudUser && cloudReadyRef.current && navigator.onLine) {
+            setCloudSyncState('syncing');
+            await commitSalesReturnTransaction(activeWorkspaceId, salesReturn, knownPathsRef.current);
+            skipNextDeltaSyncRef.current = true;
+            setLastSyncedAt(new Date().toISOString());
+            setCloudSyncState('synced');
+          }
+          stateRef.current = next;
+          setState(next);
+          showToast(`Saved Return ${salesReturn.returnNo} (${formatCurrency(salesReturn.total)})`);
+          return { summary: `Saved Return ${salesReturn.returnNo}` };
+        }
+        case 'purchase_stock_in': {
+          const { state: next, purchase } = createPurchase(stateRef.current, {
+            ...proposal.data.purchaseInput,
+            canUpdateCostPrice: true,
+            actor: currentActor,
+          });
+          if (cloudUser && cloudReadyRef.current && navigator.onLine) {
+            setCloudSyncState('syncing');
+            await commitPurchaseTransaction(activeWorkspaceId, purchase, knownPathsRef.current, true);
+            skipNextDeltaSyncRef.current = true;
+            setLastSyncedAt(new Date().toISOString());
+            setCloudSyncState('synced');
+          }
+          stateRef.current = next;
+          setState(next);
+          showToast(`Recorded Purchase ${purchase.billNo} (${formatCurrency(purchase.total)})`);
+          return { summary: `Recorded Purchase ${purchase.billNo}` };
+        }
+        case 'add_product':
+        case 'update_product': {
+          const { state: next, product } = saveProduct(stateRef.current, {
+            ...proposal.data.productInput,
+            actor: currentActor,
+          });
+          stateRef.current = next;
+          setState(next);
+          showToast(
+            proposal.kind === 'add_product'
+              ? `Added product ${product.name}`
+              : `Updated product ${product.name}`,
+          );
+          return { summary: `Saved product ${product.name}` };
+        }
+        case 'bulk_price_update': {
+          const { state: next, updatedCount } = applyBulkPriceUpdate(
+            stateRef.current,
+            proposal.data.category,
+            proposal.data.mode,
+            proposal.data.amount,
+            proposal.data.rounding,
+            proposal.data.brand,
+          );
+          stateRef.current = next;
+          setState(next);
+          showToast(`Updated prices for ${updatedCount} products`);
+          return { summary: `Updated prices for ${updatedCount} products` };
+        }
+        case 'toggle_track_quantity': {
+          const { state: next, updatedCount } = bulkSetTrackQuantity(
+            stateRef.current,
+            proposal.data.productIds,
+            proposal.data.targetTrackQuantity,
+          );
+          stateRef.current = next;
+          setState(next);
+          showToast(
+            `Track Qty turned ${proposal.data.targetTrackQuantity ? 'ON' : 'OFF'} for ${updatedCount} products`,
+          );
+          return { summary: `Track Qty updated for ${updatedCount} products` };
+        }
+        case 'adjust_stock': {
+          await handleAgentAdjustStock(
+            proposal.data.productId,
+            proposal.data.newQty,
+            proposal.data.reason,
+          );
+          return {
+            summary: `Adjusted ${proposal.data.productName}: ${proposal.data.currentQty} → ${proposal.data.newQty} ${proposal.data.unit}`,
+          };
+        }
+        case 'add_party': {
+          const { state: next, party } = saveParty(stateRef.current, {
+            ...proposal.data.partyInput,
+            actor: currentActor,
+          });
+          stateRef.current = next;
+          setState(next);
+          showToast(`Added ${party.type}: ${party.name}`);
+          return { summary: `Added ${party.type} ${party.name}` };
+        }
+        case 'record_payment_or_receipt': {
+          const { state: next, payment } = recordPayment(stateRef.current, {
+            ...proposal.data.paymentInput,
+            actor: currentActor,
+          });
+          stateRef.current = next;
+          setState(next);
+          showToast(`Saved ${payment.voucherNo} (${formatCurrency(payment.amount)})`);
+          return {
+            savedPayment: payment,
+            summary: `Saved ${payment.voucherNo} for ${payment.partyName}`,
+          };
+        }
+        case 'add_shop_expense': {
+          const { state: next, expense } = recordExpense(stateRef.current, {
+            ...proposal.data.expenseInput,
+            actor: currentActor,
+          });
+          stateRef.current = next;
+          setState(next);
+          showToast(`Logged Expense ${expense.voucherNo} (${formatCurrency(expense.amount)})`);
+          return { summary: `Logged ${expense.voucherNo}` };
+        }
+        case 'manage_pdc_cheque': {
+          if (proposal.data.action === 'add' && proposal.data.chequeInput) {
+            const { state: next, cheque } = recordCheque(stateRef.current, {
+              ...proposal.data.chequeInput,
+              actor: currentActor,
+            });
+            stateRef.current = next;
+            setState(next);
+            showToast(`Added PDC #${cheque.chequeNo}`);
+            return { summary: `Added PDC #${cheque.chequeNo}` };
+          }
+          if (proposal.data.action === 'clear' && proposal.data.chequeId) {
+            const { state: next, cheque, payment } = markChequeCleared(
+              stateRef.current,
+              proposal.data.chequeId,
+              undefined,
+              currentActor,
+            );
+            stateRef.current = next;
+            setState(next);
+            showToast(`Cleared Cheque #${cheque.chequeNo}`);
+            return { savedPayment: payment ?? undefined, summary: `Cleared Cheque #${cheque.chequeNo}` };
+          }
+          if (proposal.data.action === 'bounce' && proposal.data.chequeId) {
+            const { state: next, cheque } = markChequeBounced(
+              stateRef.current,
+              proposal.data.chequeId,
+              proposal.data.bounceReason || '',
+            );
+            stateRef.current = next;
+            setState(next);
+            showToast(`Marked Cheque #${cheque.chequeNo} Bounced`, 'error');
+            return { summary: `Bounced Cheque #${cheque.chequeNo}` };
+          }
+          throw new Error('Invalid PDC cheque proposal payload.');
+        }
+        case 'send_team_chat_message': {
+          const msgPayload = buildStaffMessagePayload({
+            threadStaffUid: proposal.data.threadStaffUid,
+            threadStaffName: proposal.data.threadStaffName,
+            sender: currentActor,
+            text: proposal.data.text,
+            linkedInvoiceId: proposal.data.linkedInvoiceId,
+          });
+          await sendStaffMessageDoc(activeWorkspaceId, msgPayload);
+          showToast(`Sent message to ${proposal.data.threadStaffName}`);
+          return { summary: `Message sent to ${proposal.data.threadStaffName}` };
+        }
+        case 'approve_staff_entry': {
+          await handleAgentApproveEntry(proposal.data.collection, proposal.data.recordId);
+          return {
+            summary: `Approved ${proposal.data.typeLabel} ${proposal.data.refNo}`,
+          };
+        }
+        case 'navigate_to_item': {
+          handleNavigateFromAgent(proposal.data);
+          return { summary: `Opened ${proposal.data.label}` };
+        }
+      }
+    },
+    [
+      canUseAdminAgent,
+      currentActor,
+      activeWorkspaceId,
+      cloudUser,
+      handleAgentCreateInvoice,
+      handleAgentAdjustStock,
+      handleAgentApproveEntry,
+      handleNavigateFromAgent,
+      showToast,
+    ],
+  );
+
   const handleOpenAiAssistantSafe = useCallback(() => {
     if (canUseAdminAgent) {
       setAiAssistantOpen(true);
@@ -2567,14 +2805,18 @@ export function App() {
             open={aiAssistantOpen}
             isOnline={isOnline}
             state={state}
+            fieldVisits={fieldVisits}
+            staffMessages={staffMessages}
+            workspaceUsers={workspaceUsers}
+            billPhotoSubmissions={billPhotoSubmissions}
+            orderSlips={orderSlips}
             actor={currentActor}
             workspaceId={activeWorkspaceId}
             getIdToken={() => cloudUser.getIdToken()}
             onOpen={() => setAiAssistantOpen(true)}
             onClose={() => setAiAssistantOpen(false)}
-            onExecuteCreateInvoice={handleAgentCreateInvoice}
-            onExecuteApproveEntry={handleAgentApproveEntry}
-            onExecuteAdjustStock={handleAgentAdjustStock}
+            onExecuteProposal={handleExecuteAgentProposal}
+            onNavigateFromAgent={handleNavigateFromAgent}
             onOpenInvoice={handleOpenInvoice}
             onToast={showToast}
           />
